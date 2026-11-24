@@ -163,6 +163,15 @@ def inspect(provider: str, endpoint: str) -> dict:
     return _cached(f"inspect:{provider}:{endpoint}", 60, lambda: cli("inspect", "-p", provider, "-e", endpoint))
 
 
+def discover(query: str, limit: int = 24) -> dict:
+    """Search the catalog. Free."""
+    text = re.sub(r"[\x00-\x1f]+", " ", str(query or "")).strip().lstrip("-").strip()[:200]
+    if not text:
+        raise MonidError("BAD_INPUT", "Type what you are looking for.")
+    limit = max(1, min(int(limit), 50))
+    return _cached(f"discover:{limit}:{text.lower()}", 120, lambda: cli("discover", "-q", text, "-l", str(limit)))
+
+
 # ---------------------------------------------------------------------------
 # Price estimates
 # ---------------------------------------------------------------------------
@@ -234,21 +243,28 @@ def estimate(price: dict | None, run_input: dict, max_results: int | None = None
 
     if kind == "PER_RESULT" and base is not None:
         units = max_results if isinstance(max_results, int) and max_results > 0 else infer_units(run_input)
+        flat = _amount({"amount": price.get("flatFee")}) or 0.0
+        each = f"{_money(base)} per result" + (f" plus {_money(flat)} per call" if flat else "")
         if units:
-            return out(0.0, base * units, False, f"{_money(base)} per result, up to {units} results",
+            return out(flat, flat + base * units, False, f"{each}, up to {units} results",
                        unitPrice=base, units=units)
-        return out(None, None, False, f"{_money(base)} per result, and this input sets no limit on results",
-                   unitPrice=base)
+        return out(None, None, False, f"{each}, and this input sets no limit on results", unitPrice=base)
 
     if kind == "PER_UNIT_MATRIX":
         selectors = [s for s in (price.get("selectors") or []) if isinstance(s, dict) and s.get("key")]
         variants = [v for v in (price.get("variants") or []) if isinstance(v, dict)]
         chosen = {s["key"]: _part(run_input, str(s.get("in") or "body")).get(s["key"]) for s in selectors}
+        def fits(key, wanted):
+            # Monid writes `false` for "this field is not set": the variant that applies by default.
+            return chosen.get(key) is None if wanted is False else chosen.get(key) == wanted
+
         for variant in variants:
             when = variant.get("when") or {}
-            if when and all(chosen.get(k) == v for k, v in when.items()):
+            if when and all(fits(k, v) for k, v in when.items()):
                 inner = estimate(variant.get("price"), run_input, max_results)
-                picked = ", ".join(f"{s.get('label') or s['key']}: {chosen[s['key']]}" for s in selectors)
+                picked = ", ".join(
+                    f"{s.get('label') or s['key']}: {chosen[s['key']] if chosen.get(s['key']) is not None else 'default'}"
+                    for s in selectors)
                 inner["type"] = kind
                 inner["basis"] = f"{inner['basis']} ({picked})"
                 inner["notes"] = notes or inner.get("notes") or []

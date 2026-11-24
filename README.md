@@ -26,6 +26,12 @@ In **Hermes Desktop** the plugin also draws three things:
   when Monid says it can be stopped.
 - **A balance chip in the status bar.** It shows what a run just cost as the
   balance drops, and opens the same list.
+- **A "Find a tool" page.** Search Monid's catalog from the sidebar. Each
+  result shows its price, health and usual run time; opening one turns its
+  input into a form, with the estimate updating as you fill it in and the
+  price of each option listed. **Send to chat** opens a new chat with the
+  request written out. Searching and looking are free, and the run still goes
+  through the quote card.
 
 ## Disclosure
 
@@ -51,8 +57,9 @@ third-party marketplace**. Before installing, know that:
   stores a quote under `<hermes home>/plugin-data/monid/quotes/`. It never
   starts a run.
 - **A local backend for the Desktop surfaces.** `dashboard/plugin_api.py`
-  runs `monid balance`, `monid runs list`, `monid runs get` and `monid
-  inspect` to draw the pane, the chip and the card. While Hermes Desktop is
+  runs `monid balance`, `monid runs list`, `monid runs get`, `monid
+  inspect` and `monid discover` to draw the pane, the chip, the card and the
+  page. What you type in the page's search box is sent to Monid as a search. While Hermes Desktop is
   open it checks every two minutes, and every three seconds while a run is in
   flight. It calls `monid runs stop` only when you click Stop. It never calls
   `monid run`: a paid run always starts in the agent's turn, after your yes.
@@ -112,7 +119,7 @@ tools.py                  monid_quote: price a run, store the quote, never run i
 guard.py                  Spend guard: no paid run without a confirmed quote
 core.py                   CLI calls, price estimates and the quote store (shared)
 dashboard/plugin_api.py   Local backend for the Desktop surfaces (/api/plugins/monid/)
-desktop/plugin.js         Hermes Desktop: quote card, Monid pane, balance chip
+desktop/plugin.js         Hermes Desktop: quote card, Monid pane, balance chip, tool page
 skills/monid/SKILL.md     The Monid skill, adapted for Hermes (see below)
 tests/                    Price-estimate, quote-store and guard tests (no network)
 ```

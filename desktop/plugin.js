@@ -3,7 +3,8 @@
  *
  *  - a quote card in the chat: what a run will cost, from Monid's own price, with Run and Cancel;
  *  - a runs pane: recent runs, live progress for the ones in flight, what each one was charged;
- *  - a balance chip in the status bar.
+ *  - a balance chip in the status bar;
+ *  - a page for searching Monid's tools, with each tool's input as a form and a live estimate.
  *
  * Nothing here starts a paid run. Run sends the person's yes into the chat as their own message,
  * and the agent runs it from there. Every backend call is a free read, except Stop, which the
@@ -21,11 +22,16 @@ import {
   Button,
   GlyphSpinner,
   host,
+  Input,
   PALETTE_AREA,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  ROUTES_AREA,
+  SearchField,
+  SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
+  Textarea,
   Tip,
   TRANSCRIPT_DIRECTIVE_AREA,
   useValue
@@ -886,7 +892,13 @@ function BalanceHeader({ wallet, runs }) {
         style: S.between,
         children: [
           jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid balance'] }),
-          jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => os?.openExternal?.(WALLET), children: 'Top up' })
+          jsxs('span', {
+            style: S.row,
+            children: [
+              jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => host.navigate(PAGE), children: 'Find a tool' }),
+              jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => os?.openExternal?.(WALLET), children: 'Top up' })
+            ]
+          })
         ]
       }),
       jsxs('div', {
@@ -1031,6 +1043,578 @@ function WalletChip() {
 }
 
 // ---------------------------------------------------------------------------
+// Catalog page
+// ---------------------------------------------------------------------------
+
+const PAGE = '/monid'
+const STARTERS = ['google maps', 'twitter posts', 'image generation', 'company data', 'web search', 'linkedin profiles']
+const PARTS = [
+  ['pathParams', 'Path'],
+  ['queryParams', 'Query'],
+  ['body', 'Body']
+]
+
+// What the page was showing, kept while the plugin is loaded so coming back does not start over.
+const $catalog = atom({ query: '', results: null, error: null, loading: false, open: null })
+
+let searchSeq = 0
+
+async function search(query) {
+  const text = query.trim()
+  const seq = ++searchSeq
+
+  if (!text) {
+    $catalog.set({ ...$catalog.get(), query, results: null, error: null, loading: false })
+
+    return
+  }
+
+  $catalog.set({ ...$catalog.get(), query, loading: true, error: null })
+
+  let next
+
+  try {
+    const data = await rest(`/discover?q=${encodeURIComponent(text)}&limit=24`)
+
+    next = { results: data.results ?? [], error: data.error ?? null }
+  } catch (error) {
+    next = { results: [], error: { code: 'BACKEND', message: error?.message || 'The Monid backend is not reachable.' } }
+  }
+
+  if (seq === searchSeq) {
+    $catalog.set({ ...$catalog.get(), ...next, loading: false })
+  }
+}
+
+/** The short price for a card: the unit price when there is one, else the range. */
+function shortPrice(tool) {
+  const price = tool.price || {}
+  const amount = price.amount?.value
+
+  if (price.type === 'PER_CALL' && typeof amount === 'number') {
+    return `${money(amount)} / call`
+  }
+
+  if (price.type === 'PER_RESULT' && typeof amount === 'number') {
+    return `${money(amount)} / result`
+  }
+
+  return priceLabel(tool.estimate)
+}
+
+function fieldsOf(tool) {
+  const fields = []
+
+  for (const [part, partLabel] of PARTS) {
+    const schema = tool.input?.[part]
+
+    if (!schema || typeof schema.properties !== 'object') {
+      continue
+    }
+
+    const required = new Set(Array.isArray(schema.required) ? schema.required : [])
+
+    for (const [key, spec] of Object.entries(schema.properties)) {
+      if (spec && typeof spec === 'object') {
+        fields.push({ id: `${part}.${key}`, part, partLabel, key, spec, required: required.has(key) })
+      }
+    }
+  }
+
+  const selectors = new Set((tool.price?.selectors ?? []).map(s => `${s.in === 'query' ? 'queryParams' : s.in === 'path' ? 'pathParams' : s.in || 'body'}.${s.key}`))
+  const rank = field => (field.required ? 0 : selectors.has(field.id) ? 1 : /limit|max|count/i.test(field.key) ? 2 : 3)
+
+  return fields.map(field => ({ ...field, rank: rank(field) })).sort((a, b) => a.rank - b.rank)
+}
+
+/** Form values to the input `monid run` takes. `bad` lists fields whose text is not valid yet. */
+function buildInput(fields, values) {
+  const input = {}
+  const bad = []
+  const missing = []
+
+  for (const field of fields) {
+    const raw = values[field.id]
+    const type = Array.isArray(field.spec.type) ? field.spec.type[0] : field.spec.type
+    let value
+
+    if (type === 'boolean') {
+      value = typeof raw === 'boolean' ? raw : undefined
+    } else if (raw == null || String(raw).trim() === '') {
+      value = undefined
+    } else if (type === 'integer' || type === 'number') {
+      const parsed = Number(raw)
+
+      if (!Number.isFinite(parsed) || (type === 'integer' && !Number.isInteger(parsed))) {
+        bad.push(field.key)
+      } else {
+        value = parsed
+      }
+    } else if (type === 'array' && (field.spec.items?.type ?? 'string') === 'string') {
+      value = String(raw).split(',').map(item => item.trim()).filter(Boolean)
+    } else if (type === 'string' || field.spec.enum) {
+      value = String(raw)
+    } else {
+      try {
+        value = JSON.parse(raw)
+      } catch {
+        bad.push(field.key)
+      }
+    }
+
+    if (value === undefined) {
+      if (field.required && !bad.includes(field.key)) {
+        missing.push(field.key)
+      }
+
+      continue
+    }
+
+    input[field.part] = { ...(input[field.part] || {}), [field.key]: value }
+  }
+
+  return { input, bad, missing }
+}
+
+const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms))
+
+/** Open a fresh chat with the request waiting in the composer. The person still presses send. */
+async function draftInChat(text) {
+  if (host.composer && typeof host.newChat === 'function') {
+    host.newChat()
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      await sleep(150)
+
+      if ((await host.composer.setDraft('new', text)) || (await host.composer.setDraft(null, text))) {
+        host.composer.focus?.(null)
+
+        return true
+      }
+    }
+  }
+
+  if (await os?.writeClipboard?.(text)) {
+    host.notify({ kind: 'info', message: 'Copied the request. Paste it into a chat.' })
+  } else {
+    host.notify({ kind: 'warning', message: 'Could not open a chat for this request.' })
+  }
+
+  return false
+}
+
+const control = {
+  width: '100%',
+  minWidth: 0,
+  minHeight: 30,
+  padding: '4px 8px',
+  borderRadius: 6,
+  border: line,
+  background: 'transparent',
+  color: 'var(--ui-text-primary)',
+  font: 'inherit',
+  fontSize: 12
+}
+
+function Field({ field, value, onChange }) {
+  const { spec } = field
+  const type = Array.isArray(spec.type) ? spec.type[0] : spec.type
+  const placeholder = spec.default != null ? `Default: ${typeof spec.default === 'string' ? spec.default : JSON.stringify(spec.default)}` : ''
+  let input
+
+  if (Array.isArray(spec.enum) && spec.enum.length) {
+    input = jsxs('select', {
+      value: value ?? '',
+      onChange: event => onChange(event.target.value),
+      style: control,
+      children: [
+        jsx('option', { value: '', children: spec.default != null ? `Default (${spec.default})` : 'Not set' }, ''),
+        ...spec.enum.map(option => jsx('option', { value: String(option), children: String(option) }, String(option)))
+      ]
+    })
+  } else if (type === 'boolean') {
+    input = jsxs('select', {
+      value: value === true ? 'true' : value === false ? 'false' : '',
+      onChange: event => onChange(event.target.value === '' ? undefined : event.target.value === 'true'),
+      style: control,
+      children: [
+        jsx('option', { value: '', children: 'Not set' }, ''),
+        jsx('option', { value: 'true', children: 'Yes' }, 'true'),
+        jsx('option', { value: 'false', children: 'No' }, 'false')
+      ]
+    })
+  } else if (type === 'integer' || type === 'number') {
+    input = jsx(Input, { type: 'number', value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
+  } else if (type === 'array' && (spec.items?.type ?? 'string') === 'string') {
+    input = jsx(Input, { value: value ?? '', placeholder: placeholder || 'One value, or several separated by commas', onChange: event => onChange(event.target.value) })
+  } else if (type === 'string') {
+    input = jsx(Input, { value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
+  } else {
+    input = jsx(Textarea, { rows: 2, value: value ?? '', placeholder: placeholder || 'JSON', onChange: event => onChange(event.target.value) })
+  }
+
+  return jsxs('label', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4, minWidth: 0 },
+    children: [
+      jsxs('span', {
+        style: { ...S.row, gap: 6, fontSize: 12 },
+        children: [
+          jsx('span', { style: { ...S.mono, fontWeight: 550 }, children: field.key }),
+          field.required ? jsx('span', { style: { color: 'var(--ui-accent)', fontSize: 11 }, children: 'required' }) : null,
+          jsx('span', { style: { ...S.muted, fontSize: 11 }, children: [type, field.partLabel === 'Body' ? null : field.partLabel.toLowerCase()].filter(Boolean).join(' · ') })
+        ]
+      }),
+      input,
+      spec.description ? jsx('span', { style: { ...S.muted, fontSize: 11 }, children: spec.description }) : null
+    ]
+  })
+}
+
+function ToolDetail({ pick, onBack }) {
+  const [state, setState] = useState({ tool: null, error: null })
+  const [values, setValues] = useState({})
+  const [more, setMore] = useState(false)
+  const [estimate, setEstimate] = useState(null)
+  const [sending, setSending] = useState(false)
+  const overview = useValue($overview)
+
+  useEffect(() => {
+    let live = true
+
+    setState({ tool: null, error: null })
+    setValues({})
+    setEstimate(null)
+    rest('/inspect', { method: 'POST', body: { provider: pick.provider, endpoint: pick.endpoint } })
+      .then(data => live && setState({ tool: data.tool, error: data.error }))
+      .catch(error => live && setState({ tool: null, error: { message: error?.message || 'Could not load this tool.' } }))
+
+    return () => {
+      live = false
+    }
+  }, [pick.provider, pick.endpoint])
+
+  const tool = state.tool
+  const fields = tool ? fieldsOf(tool) : []
+  const built = buildInput(fields, values)
+  const inputJson = JSON.stringify(built.input)
+
+  useEffect(() => {
+    if (!tool) {
+      return undefined
+    }
+
+    let live = true
+    const timer = window.setTimeout(() => {
+      rest('/estimate', { method: 'POST', body: { provider: tool.provider, endpoint: tool.endpoint, input: JSON.parse(inputJson) } })
+        .then(data => live && data.estimate && setEstimate(data.estimate))
+        .catch(() => {})
+    }, 300)
+
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [tool, inputJson])
+
+  const back = jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: onBack, children: '← Results' }) })
+
+  if (!tool) {
+    return jsxs('div', {
+      style: { display: 'grid', gap: 12 },
+      children: [
+        back,
+        jsxs('div', {
+          style: { ...S.row, ...S.muted, fontSize: 12 },
+          children: state.error ? [state.error.message] : [jsx(GlyphSpinner, {}), `Loading ${pick.providerName || pick.provider} ${pick.endpoint}…`]
+        })
+      ]
+    })
+  }
+
+  const set = (id, value) => setValues(current => ({ ...current, [id]: value }))
+  const main = fields.filter(field => field.rank < 3)
+  const rest_ = fields.filter(field => field.rank === 3)
+  const shown = more ? fields : main.length ? main : fields.slice(0, 6)
+  const hidden = fields.length - shown.length
+  const variants = (tool.price?.variants ?? []).filter(v => v && v.when && typeof v.price?.amount?.value === 'number')
+  const perResult = variant => (variant.price.type === 'PER_RESULT' ? ' / result' : '')
+  const selector = (tool.price?.selectors ?? [])[0]
+  const selectorField = selector ? fields.find(field => field.key === selector.key) : null
+  const health = tool.metrics?.status
+  const balance = overview?.wallet?.balance
+  const blocked = built.missing.length > 0 || built.bad.length > 0
+
+  const send = async () => {
+    setSending(true)
+    await draftInChat(
+      `Use Monid to run ${tool.providerName} ${tool.endpoint} (provider "${tool.provider}") with this input: ${JSON.stringify(built.input)}. Quote it first.`
+    )
+    setSending(false)
+  }
+
+  return jsxs('div', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 },
+    children: [
+      back,
+      jsxs('div', {
+        style: { display: 'grid', gap: 6 },
+        children: [
+          jsxs('div', {
+            style: { ...S.row, alignItems: 'baseline', flexWrap: 'wrap', gap: 10 },
+            children: [
+              jsx('span', { style: { fontSize: 20, fontWeight: 650, letterSpacing: '-0.01em' }, children: tool.providerName }),
+              jsx('span', { style: { ...S.mono, ...S.soft, fontSize: 13, overflowWrap: 'anywhere' }, children: tool.endpoint }),
+              health ? jsxs('span', { style: { ...S.row, gap: 6, fontSize: 11, ...S.soft }, children: [jsx(Dot, { color: HEALTH[health] || 'var(--ui-text-tertiary)' }), health] }) : null
+            ]
+          }),
+          jsx('div', { style: { ...S.soft, fontSize: 13, maxWidth: 760 }, children: tool.description }),
+          tool.summary ? jsx('div', { style: { ...S.muted, fontSize: 12, maxWidth: 760 }, children: tool.summary }) : null
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'flex', flexWrap: 'wrap', gap: 20, alignItems: 'flex-start' },
+        children: [
+          jsxs('div', {
+            style: { flex: '1 1 380px', minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 },
+            children: [
+              jsx('div', { style: S.eyebrow, children: 'Input' }),
+              fields.length
+                ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 }, children: shown.map(field => jsx(Field, { field, value: values[field.id], onChange: value => set(field.id, value) }, field.id)) })
+                : jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'This tool takes no input.' }),
+              hidden > 0 || (more && rest_.length)
+                ? jsx('div', {
+                    children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setMore(!more), children: more ? 'Fewer options' : `${hidden} more option${hidden === 1 ? '' : 's'}` })
+                  })
+                : null
+            ]
+          }),
+          jsxs('div', {
+            style: { flex: '0 1 320px', minWidth: 260, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, position: 'sticky', top: 0 },
+            children: [
+              jsxs('div', {
+                style: { ...S.card, ...S.pad, display: 'grid', gap: 8, maxWidth: 'none' },
+                children: [
+                  jsx('div', { style: S.eyebrow, children: 'Estimate' }),
+                  jsx('div', { style: S.big, children: priceLabel(estimate || tool.estimate) }),
+                  jsx('div', { style: { ...S.soft, fontSize: 12 }, children: (estimate || tool.estimate)?.basis }),
+                  tool.metrics?.runTimeMs
+                    ? jsx('div', { style: { ...S.muted, fontSize: 11, ...S.num }, children: `typical ${seconds(tool.metrics.runTimeMs.p50)} · tail ${seconds(tool.metrics.runTimeMs.p95)}` })
+                    : null,
+                  typeof balance === 'number' ? jsx('div', { style: { ...S.muted, fontSize: 11, ...S.num }, children: `Balance ${money(balance)}` }) : null,
+                  jsx('div', {
+                    style: { paddingTop: 4 },
+                    children: jsx(Button, { size: 'sm', disabled: blocked || sending, onClick: send, children: 'Send to chat' })
+                  }),
+                  jsx('div', {
+                    style: { fontSize: 11, color: blocked ? 'var(--ui-yellow)' : 'var(--ui-text-tertiary)' },
+                    children: built.bad.length
+                      ? `Check: ${built.bad.join(', ')}`
+                      : built.missing.length
+                        ? `Needs: ${built.missing.join(', ')}`
+                        : 'Opens a new chat with the request ready. Nothing runs until you confirm the quote there.'
+                  })
+                ]
+              }),
+              variants.length
+                ? jsxs('div', {
+                    style: { display: 'grid', gap: 6 },
+                    children: [
+                      jsx('div', { style: S.eyebrow, children: selector?.label ? `Price by ${String(selector.label).toLowerCase()}` : 'Prices' }),
+                      jsx('div', {
+                        style: { border: line, borderRadius: 8, overflow: 'hidden' },
+                        children: variants.map((variant, index) => {
+                          const choice = selector ? variant.when[selector.key] : null
+                          // `false` is Monid's way of writing "this field is not set": the default.
+                          const target = choice === false || choice == null ? '' : String(choice)
+                          const active = selectorField && (values[selectorField.id] ?? '') === target
+
+                          return jsxs(
+                            'button',
+                            {
+                              type: 'button',
+                              disabled: !selectorField,
+                              onClick: () => set(selectorField.id, active ? '' : target),
+                              style: {
+                                ...S.between,
+                                width: '100%',
+                                padding: '6px 10px',
+                                border: 'none',
+                                borderTop: index ? line : 'none',
+                                background: active ? tint('var(--ui-accent)', 14) : 'transparent',
+                                color: 'var(--ui-text-primary)',
+                                cursor: selectorField ? 'pointer' : 'default',
+                                font: 'inherit',
+                                fontSize: 12,
+                                textAlign: 'left'
+                              },
+                              children: [
+                                jsx('span', { style: { ...S.soft, ...S.clip }, children: variant.label || target || 'default' }),
+                                jsx('span', { style: { ...S.num, whiteSpace: 'nowrap' }, children: `${money(variant.price.amount.value)}${perResult(variant)}` })
+                              ]
+                            },
+                            `${choice}:${index}`
+                          )
+                        })
+                      })
+                    ]
+                  })
+                : null,
+              ...(tool.price?.notes ?? tool.notes ?? []).slice(0, 3).map((note, index) => jsx('div', { style: { ...S.muted, fontSize: 11 }, children: String(note) }, `n:${index}`))
+            ]
+          })
+        ]
+      })
+    ]
+  })
+}
+
+function ToolCard({ tool, onOpen }) {
+  const health = tool.metrics?.status
+
+  return jsxs('button', {
+    type: 'button',
+    onClick: onOpen,
+    style: {
+      ...S.card,
+      maxWidth: 'none',
+      display: 'grid',
+      gap: 8,
+      alignContent: 'start',
+      padding: '12px 14px',
+      textAlign: 'left',
+      cursor: 'pointer',
+      font: 'inherit',
+      fontSize: 13
+    },
+    children: [
+      jsxs('div', {
+        style: S.between,
+        children: [
+          jsx('span', { style: { fontWeight: 600, ...S.clip }, children: tool.providerName || tool.provider }),
+          health ? jsxs('span', { style: { ...S.row, gap: 5, fontSize: 11, ...S.muted }, children: [jsx(Dot, { color: HEALTH[health] || 'var(--ui-text-tertiary)' }), health] }) : null
+        ]
+      }),
+      jsx('div', { style: { ...S.mono, ...S.soft, ...S.clip, fontSize: 11 }, children: tool.endpoint }),
+      jsx('div', {
+        style: { ...S.muted, fontSize: 12, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: '3.9em' },
+        children: tool.description
+      }),
+      jsxs('div', {
+        style: { ...S.between, ...S.num, fontSize: 12, paddingTop: 2 },
+        children: [
+          jsx('span', { style: { fontWeight: 600 }, children: shortPrice(tool) }),
+          jsx('span', { style: { ...S.muted, fontSize: 11 }, children: tool.metrics?.runTimeMs ? `typical ${seconds(tool.metrics.runTimeMs.p50)}` : '' })
+        ]
+      })
+    ]
+  })
+}
+
+function CatalogPage() {
+  const catalog = useValue($catalog)
+  const overview = useValue($overview)
+  const [text, setText] = useState(catalog.query)
+
+  useEffect(() => {
+    if (text.trim() === catalog.query.trim()) {
+      return undefined
+    }
+
+    const timer = window.setTimeout(() => void search(text), 450)
+
+    return () => window.clearTimeout(timer)
+  }, [text, catalog.query])
+
+  const open = pick => $catalog.set({ ...$catalog.get(), open: pick })
+  const results = catalog.results
+  const setup = overview?.error && !overview.wallet ? overview.error : null
+
+  return jsx('div', {
+    style: { height: '100%', overflow: 'auto', color: 'var(--ui-text-primary)' },
+    children: jsxs('div', {
+      style: { maxWidth: 1080, margin: '0 auto', padding: '28px 28px 56px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20 },
+      children: [
+        jsxs('header', {
+          style: { ...S.between, alignItems: 'flex-end', flexWrap: 'wrap' },
+          children: [
+            jsxs('div', {
+              style: { display: 'grid', gap: 4 },
+              children: [
+                jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid'] }),
+                jsx('div', { style: { fontSize: 22, fontWeight: 650, letterSpacing: '-0.02em' }, children: 'Find a tool' }),
+                jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'Searching and looking at a tool is free. A run is paid, and always asks first.' })
+              ]
+            }),
+            typeof overview?.wallet?.balance === 'number'
+              ? jsxs('div', {
+                  style: { textAlign: 'right', ...S.num },
+                  children: [jsx('div', { style: S.eyebrow, children: 'Balance' }), jsx('div', { style: { fontSize: 18, fontWeight: 650 }, children: money(overview.wallet.balance) })]
+                })
+              : null
+          ]
+        }),
+        setup
+          ? jsx('div', { style: { ...S.card, maxWidth: 'none' }, children: jsx(Setup, { error: setup }) })
+          : catalog.open
+            ? jsx(ToolDetail, { pick: catalog.open, onBack: () => open(null) })
+            : jsxs('div', {
+                style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 },
+                children: [
+                  jsx(SearchField, {
+                    variant: 'box',
+                    'aria-label': 'Search Monid tools',
+                    placeholder: 'What do you need? Try "google maps" or "image generation"',
+                    value: text,
+                    loading: catalog.loading,
+                    onChange: setText,
+                    onClear: () => {
+                      setText('')
+                      void search('')
+                    },
+                    onKeyDown: event => {
+                      if (event.key === 'Enter') {
+                        void search(text)
+                      }
+                    }
+                  }),
+                  jsx('div', {
+                    style: { ...S.row, flexWrap: 'wrap', gap: 6 },
+                    children: STARTERS.map(starter =>
+                      jsx(
+                        Button,
+                        {
+                          size: 'xs',
+                          variant: 'chip',
+                          onClick: () => {
+                            setText(starter)
+                            void search(starter)
+                          },
+                          children: starter
+                        },
+                        starter
+                      )
+                    )
+                  }),
+                  catalog.error
+                    ? jsx('div', { style: { fontSize: 12, color: 'var(--ui-yellow)' }, children: catalog.error.message })
+                    : results == null
+                      ? jsx('div', { style: { ...S.muted, fontSize: 12 }, children: catalog.loading ? 'Searching…' : 'Search for what you need, or start from one of the ideas above.' })
+                      : results.length === 0
+                        ? jsx('div', { style: { ...S.muted, fontSize: 12 }, children: catalog.loading ? 'Searching…' : `Nothing matched "${catalog.query.trim()}". Try fewer words.` })
+                        : jsx('div', {
+                            style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, opacity: catalog.loading ? 0.6 : 1 },
+                            children: results.map(tool =>
+                              jsx(ToolCard, { tool, onOpen: () => open({ provider: tool.provider, providerName: tool.providerName, endpoint: tool.endpoint }) }, `${tool.provider}${tool.endpoint}`)
+                            )
+                          })
+                ]
+              })
+      ]
+    })
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Plugin
 // ---------------------------------------------------------------------------
 
@@ -1051,6 +1635,7 @@ export default {
       pet = null
       $overview.set(null)
       $spend.set(null)
+      $catalog.set({ query: '', results: null, error: null, loading: false, open: null })
     })
 
     void refresh()
@@ -1096,6 +1681,28 @@ export default {
         area: STATUSBAR_AREAS.right,
         order: 75,
         render: () => jsx(WalletChip, {})
+      },
+      {
+        id: 'page',
+        area: ROUTES_AREA,
+        data: { path: PAGE },
+        render: () => jsx(CatalogPage, {})
+      },
+      {
+        id: 'nav',
+        area: SIDEBAR_NAV_AREA,
+        order: 65,
+        data: { path: PAGE, label: 'Monid', codicon: 'compass' }
+      },
+      {
+        id: 'browse',
+        area: PALETTE_AREA,
+        data: {
+          id: 'monid.browse',
+          label: 'Monid: Find a tool',
+          keywords: ['monid', 'tools', 'catalog', 'search', 'discover'],
+          run: () => host.navigate(PAGE)
+        }
       },
       {
         id: 'refresh',

@@ -70,6 +70,21 @@ class Estimates(unittest.TestCase):
         est = core.estimate(MATRIX, {"body": {"prompt": "x"}})
         self.assertEqual((est["min"], est["max"], est["exact"]), (0.09, 0.27, False))
 
+    def test_matrix_uses_the_default_variant_when_the_field_is_not_set(self):
+        matrix = dict(MATRIX, variants=MATRIX["variants"] + [
+            {"when": {"ai_model": False}, "price": {"type": "PER_CALL", "amount": usd(0.09)}}])
+        est = core.estimate(matrix, {"body": {"prompt": "x"}})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (0.09, 0.09, True))
+        self.assertIn("Model: default", est["basis"])
+        self.assertEqual(core.estimate(matrix, {"body": {"ai_model": "large"}})["max"], 0.27)
+
+    def test_per_result_adds_the_flat_fee(self):
+        price = {"type": "PER_RESULT", "amount": usd(0.00384), "flatFee": usd(0.00006)}
+        est = core.estimate(price, {"body": {"limit": 10}})
+        self.assertAlmostEqual(est["min"], 0.00006)
+        self.assertAlmostEqual(est["max"], 0.00006 + 0.0384)
+        self.assertIn("plus $0.00006 per call", est["basis"])
+
     def test_tiered_has_a_floor_and_no_ceiling(self):
         est = core.estimate(TIERED, {})
         self.assertEqual((est["min"], est["max"], est["exact"]), (0.001, None, False))

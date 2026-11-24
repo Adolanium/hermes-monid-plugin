@@ -1,6 +1,7 @@
 """Backend for the Monid surfaces in Hermes Desktop, mounted at ``/api/plugins/monid/``.
 
-Every route here is free: balance, run history, quotes. Nothing in this file starts a paid run.
+Every route here is free: balance, run history, quotes, catalog search. Nothing in this file
+starts a paid run.
 Stopping a run is the one action, and it only happens when the person clicks Stop.
 """
 
@@ -100,3 +101,45 @@ def stop(run_id: str) -> dict:
         return {"ok": True, "result": core.stop_run(run_id)}
     except core.MonidError as exc:
         return {"ok": False, "error": exc.as_dict()}
+
+
+def _tool(item: dict) -> dict:
+    """A catalog entry as the page draws it. Hints are left out: they are commands suggested by
+    the server, and the page never offers one to run."""
+    return {key: item.get(key) for key in ("provider", "providerName", "endpoint", "description", "summary",
+                                          "price", "metrics", "tags", "categories", "score", "method",
+                                          "docUrl", "notes", "input")}
+
+
+@router.get("/discover")
+def discover(q: str = "", limit: int = 24) -> dict:
+    core = _core()
+    try:
+        found = core.discover(q, limit)
+    except core.MonidError as exc:
+        return {"results": [], "error": exc.as_dict()}
+    results = [_tool(item) for item in (found.get("results") or []) if isinstance(item, dict)]
+    for item in results:
+        item["estimate"] = core.estimate(item.get("price"), {})
+    return {"results": results, "query": found.get("query") or q, "error": None}
+
+
+@router.post("/inspect")
+def inspect(body: dict = Body(...)) -> dict:
+    core = _core()
+    try:
+        detail = core.inspect(str(body.get("provider") or ""), str(body.get("endpoint") or ""))
+    except core.MonidError as exc:
+        return {"tool": None, "error": exc.as_dict()}
+    return {"tool": _tool(detail), "error": None}
+
+
+@router.post("/estimate")
+def estimate(body: dict = Body(...)) -> dict:
+    """What an input would cost, without storing a quote. The page calls it as the form changes."""
+    core = _core()
+    try:
+        detail = core.inspect(str(body.get("provider") or ""), str(body.get("endpoint") or ""))
+    except core.MonidError as exc:
+        return {"estimate": None, "error": exc.as_dict()}
+    return {"estimate": core.estimate(detail.get("price"), core.clean_input(body.get("input"))), "error": None}
