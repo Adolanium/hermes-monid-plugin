@@ -107,7 +107,7 @@ Every tool accepts an optional `workspaceId`. Omit it unless a call fails becaus
 
 1. `monid_discover` with a short query → pick an endpoint
 2. `monid_inspect` that endpoint → read its `input` schema **and pricing**
-3. **State the endpoint, the exact input, and the expected price to the user and wait for their explicit "yes" in the current turn** (see §7 and §13)
+3. **State the endpoint, the exact input, and the expected price to the user and wait for their explicit "yes" in the current turn** (see §7 and §13). With `monid_quote` available, do this step with a quote card (§7.1)
 4. `monid_run` → returns immediately with a run ID (or a terminal status)
 5. If status is `RUNNING`, poll `monid_get_run` every 5–10 seconds until terminal
 
@@ -247,6 +247,36 @@ Many endpoints (especially Apify) charge **per result**, and volume limits are o
 **Confirm before you spend.** Before every `monid_run` (MCP) or `monid run` (CLI), tell the user the endpoint, the input you will send, and the price reported by `inspect` (per-result pricing × the limit you set), and get an explicit confirmation **in the current turn**. A general "go ahead" from earlier in the conversation, or a standing instruction in a config or memory, is not confirmation for a specific run. Free calls (`discover`, `inspect`, `balance`, `get_run`, `list_*`) need no confirmation.
 
 **Confirm before you release.** `monid_release_resource` / `monid resources release` is **irreversible** (e.g. a phone number is gone for good). Name the exact resource and get explicit confirmation in the current turn before calling it. With the CLI, pass `-y` (skip the prompt) only after that confirmation.
+
+### 7.1 The quote card (`monid_quote`)
+
+If you have a tool named `monid_quote`, use it to do the "state the price" step. It is free and it
+never runs anything.
+
+1. Once the endpoint and the exact input are settled (after `inspect`), call
+   `monid_quote` with `provider`, `endpoint` and `input` (`body` / `queryParams` / `pathParams`, the
+   same shape `monid_run` takes). For per-result pricing also pass `max_results`: the most results
+   the input can return (the limit × the number of queries).
+2. It returns an `estimate` and a `directive` such as `::monid-quote{id="q_1a2b3c4d5e6f"}`. Tell the
+   user the endpoint, the input and the price in one or two lines, then put the directive **alone
+   on its own paragraph**, copied exactly. In Hermes Desktop it renders as a card with Run and
+   Cancel buttons; on other surfaces it stays a plain line, which is why you still state the price
+   in text.
+3. Stop and wait. Clicking **Run** sends you a message naming that quote; that message, or a typed
+   yes, is the confirmation for that one run. Clicking **Cancel** sends a message saying not to run
+   it.
+4. Run exactly the input you quoted. If the input changes, make a new quote and ask again.
+
+**The run is checked.** The plugin blocks any call that would start a paid run (`monid run`, the
+`monid_run` tool) unless a quote for that provider and endpoint was confirmed. Write the provider
+and endpoint out in the command (`-p <provider> -e <endpoint>`), start one paid run per command,
+and treat one confirmation as one run. If a call comes back "Blocked by the Monid spend guard", do
+what the message says: quote, show the directive, wait. Never look for another way to start the
+run.
+
+The estimate comes from Monid's published price, not from you. When `exact` is false, say so
+("up to", "from"). If `monid_quote` returns `ok: false`, fall back to stating the price from
+`inspect` in text. A quote can be confirmed for 30 minutes; after that, quote again.
 
 To control cost:
 
@@ -394,7 +424,7 @@ Responses can carry a **Hints** block (`hints` in JSON): suggested next commands
 2. **Never route around the user's own tools.** Monid runs cost money; their tools may not. Offer Monid only when it adds capability, and let them choose.
 3. **Prefer MCP when connected**, CLI when you need output written to a file or a shell-only workflow. Never install the CLI just to do something the `monid_*` tools already do.
 4. **Always inspect before running.** Never guess input parameters — `inspect`'s `input` field is the source of truth for `body`, `queryParams`, and `pathParams`.
-4a. **Confirm the price with the user in the current turn before every `monid_run`.** State endpoint, input, and expected cost; proceed only on an explicit yes for that specific run. See §7.
+4a. **Confirm the price with the user in the current turn before every `monid_run`.** State endpoint, input, and expected cost; proceed only on an explicit yes for that specific run. See §7. When `monid_quote` is available, quote with it and show its directive (§7.1); a quote is never itself permission to run.
 4b. **Confirm before `monid_release_resource`.** It is irreversible; name the resource and get an explicit yes in the current turn.
 5. **Keep discovery queries short.** Noun phrases work best ("twitter posts", "amazon product prices"). Decompose multi-source tasks and handle each independently.
 6. **Fire and poll for interactive work.** Poll every 5–10 seconds rather than blocking.

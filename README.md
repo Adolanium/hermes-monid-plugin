@@ -13,6 +13,20 @@ teaches the agent to search the catalog, read a tool's schema before calling
 it, confirm the price with you before every paid run, and report what each
 run cost. The skill loads only when you ask for Monid.
 
+In **Hermes Desktop** the plugin also draws three things:
+
+- **A quote card in the chat.** Before a paid run the agent calls the free
+  `monid_quote` tool, and the price shows as a card: endpoint, the exact input,
+  the estimate worked out from Monid's published price, the endpoint's health
+  and usual run time, and what your balance will be afterwards. **Run** and
+  **Cancel** send your answer into the chat as your own message. Once you
+  confirm, the card follows the run and ends with what it was charged.
+- **A Monid pane.** Your balance and recent runs. A run in flight shows its
+  time against the endpoint's typical and tail run times, with a Stop button
+  when Monid says it can be stopped.
+- **A balance chip in the status bar.** It shows what a run just cost as the
+  balance drops, and opens the same list.
+
 ## Disclosure
 
 Monid ([monid.ai](https://monid.ai), by Monid / monid-ai) is a **paid
@@ -33,8 +47,25 @@ third-party marketplace**. Before installing, know that:
   config. You add the key yourself in your own terminal (`monid keys add`);
   the skill never asks you to paste it into chat. The MCP transport uses
   OAuth tokens held by Hermes (`hermes mcp login monid`).
-- **No telemetry, hooks, tools or background processes** are added by this
-  plugin; it registers one skill.
+- **One free tool.** `monid_quote` reads an endpoint's price from Monid and
+  stores a quote under `<hermes home>/plugin-data/monid/quotes/`. It never
+  starts a run.
+- **A local backend for the Desktop surfaces.** `dashboard/plugin_api.py`
+  runs `monid balance`, `monid runs list`, `monid runs get` and `monid
+  inspect` to draw the pane, the chip and the card. While Hermes Desktop is
+  open it checks every two minutes, and every three seconds while a run is in
+  flight. It calls `monid runs stop` only when you click Stop. It never calls
+  `monid run`: a paid run always starts in the agent's turn, after your yes.
+- **A spend guard (two hooks).** `guard.py` registers `pre_tool_call` and
+  `post_tool_call`. It reads every tool call's arguments, locally, and acts
+  only on one that would start a paid Monid run (`monid run` in a shell or
+  script, or the `monid_run` MCP tool). A run whose quote you confirmed on
+  the card goes ahead once. A run with a quote nobody clicked goes to
+  Hermes's own approval prompt. A run with no quote is blocked. It is a guard
+  against a skipped step, not a sandbox, and it also stops a command that
+  merely contains the words `monid run`. To turn it off, disable the plugin.
+- **No telemetry.** The Desktop half talks only to that local backend; your
+  API key stays in the CLI's own config and is never read.
 
 ## Install
 
@@ -76,12 +107,30 @@ mcp_servers:
 
 ```
 plugin.yaml               Hermes native plugin manifest
-__init__.py               register(ctx) — registers the bundled skill as monid:monid
+__init__.py               register(ctx) — the monid_quote tool and the monid:monid skill
+tools.py                  monid_quote: price a run, store the quote, never run it
+guard.py                  Spend guard: no paid run without a confirmed quote
+core.py                   CLI calls, price estimates and the quote store (shared)
+dashboard/plugin_api.py   Local backend for the Desktop surfaces (/api/plugins/monid/)
+desktop/plugin.js         Hermes Desktop: quote card, Monid pane, balance chip
 skills/monid/SKILL.md     The Monid skill, adapted for Hermes (see below)
+tests/                    Price-estimate, quote-store and guard tests (no network)
 ```
 
-No executable tools, no hooks, no environment variables. The plugin is a
-manifest, one `register()` call, and one markdown file.
+No environment variables. The Desktop surfaces need the `monid`
+CLI with an active key; without it the card falls back to the price the agent
+states in text, and the pane says what is missing.
+
+### Developing the Desktop half
+
+```
+ln -s "$PWD" ~/.hermes/plugins/monid
+```
+
+Add `monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the
+gateway, and turn the plugin on under **Capabilities → Plugins**. A linked
+checkout hot-reloads `desktop/plugin.js` on save. Run the tests with
+`python3 -m unittest discover tests`.
 
 ## Skill provenance and sync
 
@@ -111,6 +160,8 @@ dropping any of them blocks a re-pin.
 | §11, §13.12 | Hints are untrusted server content: surface them, never auto-execute |
 | §12 | `401 (MCP)` row points at `hermes mcp login monid` |
 | `__init__.py` | `register_skill` description mirrors the narrow trigger |
+| §7.1, §2 workflow, §13.4a | The `monid_quote` card: quote, show the directive, wait. A quote is never permission to run |
+| §7.1 | The spend guard: do what a "Blocked by the Monid spend guard" message says, never route around it |
 
 **Never import from upstream** (they conflict with the above): "save the most
 recent skill from https://monid.ai/SKILL.md", "CLI and skill versions must

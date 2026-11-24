@@ -1,0 +1,236 @@
+"""The spend guard: no Monid run starts without the person's yes for that run.
+
+The skill tells the agent to confirm the price first, but a skill is advice a model can skip, and
+another Monid skill on the machine may not say it at all. This is the rule in code. It is a
+``pre_tool_call`` hook that looks at every tool call and acts only on one that would start a paid
+Monid run (``monid run`` in a shell or script, or the ``monid_run`` MCP tool):
+
+- a quote for that endpoint was confirmed on its card in the last ten minutes: the run goes ahead,
+  once;
+- a quote exists but nobody clicked it (a typed yes, or a surface with no card): the call goes to
+  Hermes's own approval prompt, which works everywhere;
+- no quote: the call is blocked, and the message tells the agent to quote first.
+
+It is a guard against a skipped step, not a sandbox: a command built to hide what it runs is out of
+scope. Free calls (discover, inspect, balance, runs, the sfs file store) are never touched.
+
+Hermes blocks a tool whose hook raises, so nothing in here may raise on an ordinary call.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from . import core
+
+CONFIRM_WINDOW = 10 * 60   # how long a click on Run stays good for
+RELEASE_WINDOW = 3 * 60    # a run that never started gives its confirmation back within this
+FREE_PROVIDERS = {"sfs"}   # the workspace file store: signing an upload or a download is free
+
+# `monid run`, `npx @monid-ai/cli run`, and the argv form scripts use: ["monid", "run", ...].
+# `monid runs get` is a free read and must not match.
+_RUN = re.compile(
+    r"""(?<![\w.@-])monid(?:\.cmd|\.exe)?["']?\s*(?:,\s*)?["']?run(?![\w-])"""
+    r"""|@monid-ai/cli(?:@[\w.\-]+)?["']?\s*(?:,\s*)?["']?run(?![\w-])""")
+_PROVIDER = re.compile(r"""(?:(?<![\w-])-p|--provider)["']?[\s,=]+["']?([A-Za-z0-9][A-Za-z0-9._-]*)""")
+_ENDPOINT = re.compile(r"""(?:(?<![\w-])-e|--endpoint)["']?[\s,=]+["']?(/[^\s"',;|&)]*)""")
+_RUN_ID = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{26}\b")
+
+
+def _strings(value, out: list[str], budget: list[int]) -> None:
+    if budget[0] <= 0:
+        return
+    if isinstance(value, str):
+        out.append(value[: budget[0]])
+        budget[0] -= len(value)
+    elif isinstance(value, dict):
+        for item in value.values():
+            _strings(item, out, budget)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _strings(item, out, budget)
+
+
+def find_run(tool_name: str, args) -> dict | None:
+    """The paid run this tool call would start, or None. ``provider``/``endpoint`` are None when
+    the call does not spell them out."""
+    name = str(tool_name or "")
+    if name.endswith("monid_run"):
+        args = args if isinstance(args, dict) else {}
+        provider = str(args.get("provider") or "") or None
+        if provider in FREE_PROVIDERS:
+            return None
+        return {"provider": provider, "endpoint": str(args.get("endpoint") or "") or None, "count": 1,
+                "input": core.clean_input(args.get("input")), "exact": True}
+    if "monid" in name:
+        return None  # every other monid_* tool is a free read, or asks on its own
+
+    parts: list[str] = []
+    _strings(args, parts, [200_000])
+    blob = "\n".join(parts)
+    if "monid" not in blob:
+        return None
+    hits = list(_RUN.finditer(blob))
+    if not hits:
+        return None
+    runs = []
+    for index, hit in enumerate(hits):
+        end = hits[index + 1].start() if index + 1 < len(hits) else len(blob)
+        segment = blob[hit.end():end]
+        provider = _PROVIDER.search(segment)
+        endpoint = _ENDPOINT.search(segment)
+        runs.append((provider.group(1) if provider else None, endpoint.group(1) if endpoint else None))
+    paid = [run for run in runs if run[0] not in FREE_PROVIDERS]
+    if not paid:
+        return None
+    return {"provider": paid[0][0], "endpoint": paid[0][1], "count": len(paid), "input": None, "exact": False}
+
+
+def _quotes() -> list[dict]:
+    found = []
+    for path in core._home().glob("q_*.json"):
+        try:
+            found.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+def _same_session(quote: dict, session_id: str) -> bool:
+    theirs = quote.get("sessionId")
+    return not theirs or not session_id or theirs == session_id
+
+
+def _price(quote: dict) -> str:
+    est = quote.get("estimate") or {}
+    low, high = est.get("min"), est.get("max")
+    if isinstance(high, (int, float)) and (est.get("exact") or low == high):
+        return core._money(high)
+    if isinstance(high, (int, float)):
+        return f"up to {core._money(high)}"
+    if isinstance(low, (int, float)):
+        return f"from {core._money(low)}"
+    return "an open-ended amount"
+
+
+def _use(quote: dict, via: str) -> None:
+    stored = core.load_quote(quote["id"]) or quote
+    stored["usedAt"] = time.time()
+    stored["usedVia"] = via
+    core._write(core._quote_file(quote["id"]), stored)
+
+
+def _block(message: str) -> dict:
+    return {"action": "block", "message": message}
+
+
+_QUOTE_FIRST = (
+    "Blocked by the Monid spend guard: this would start a paid run that the user has not confirmed. "
+    "Call monid_quote with this provider, endpoint and input, show its directive on its own "
+    "paragraph, and stop. Run it only after the user says yes."
+)
+
+
+def decide(tool_name: str, args, session_id: str = "") -> dict | None:
+    run = find_run(tool_name, args)
+    if run is None:
+        return None
+    if run["count"] > 1:
+        return _block("Blocked by the Monid spend guard: start one paid Monid run per command, each "
+                      "with its own confirmed quote.")
+    if not run["provider"] or not run["endpoint"]:
+        return _block("Blocked by the Monid spend guard: write the provider and endpoint out in the "
+                      "command (-p <provider> -e <endpoint>) so the run can be matched to its quote. "
+                      "If there is no quote yet, call monid_quote first.")
+
+    now = time.time()
+    mine = [q for q in _quotes()
+            if q.get("provider") == run["provider"] and q.get("endpoint") == run["endpoint"]
+            and _same_session(q, session_id)]
+    mine.sort(key=lambda q: float(q.get("decidedAt") or q.get("createdAt") or 0), reverse=True)
+    if run["exact"]:
+        # The MCP tool hands over the input itself, so it has to be the input that was quoted.
+        mine = [q for q in mine if (q.get("input") or {}) == run["input"]] or [dict(q, _input_differs=True) for q in mine]
+
+    fresh = [q for q in mine if not q.get("usedAt") and q.get("state") != "dismissed"]
+    for quote in fresh:
+        if quote.get("_input_differs"):
+            return _block("Blocked by the Monid spend guard: this input is not the one that was quoted. "
+                          "Call monid_quote for the input you are about to send, and ask again.")
+        if quote.get("state") == "confirmed" and now - float(quote.get("decidedAt") or 0) <= CONFIRM_WINDOW:
+            _use(quote, "card")
+            return None
+    for quote in fresh:
+        if quote.get("state") == "open" and now - float(quote.get("createdAt") or 0) <= core.QUOTE_TTL_SECONDS:
+            _use(quote, "approval")
+            return {"action": "approve",
+                    "message": f"Monid run: {quote.get('providerName') or run['provider']} {run['endpoint']}, "
+                               f"{_price(quote)} ({(quote.get('estimate') or {}).get('basis') or 'price from Monid'}).",
+                    "rule_key": f"monid:run:{quote['id']}"}
+
+    if any(q.get("state") == "dismissed" for q in mine[:1]):
+        return _block("Blocked by the Monid spend guard: the user cancelled this run. Do not run it "
+                      "unless they ask again; then quote it again with monid_quote.")
+    if any(q.get("usedAt") for q in mine):
+        return _block("Blocked by the Monid spend guard: that confirmation already covered one run. "
+                      "For another run, call monid_quote again and wait for the user's yes.")
+    if mine:
+        return _block("Blocked by the Monid spend guard: the quote for this run is too old. Call "
+                      "monid_quote again and wait for the user's yes.")
+    return _block(_QUOTE_FIRST)
+
+
+def pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs):
+    try:
+        run = find_run(tool_name, args)
+    except Exception:
+        return None  # never stand in the way of a call that is not ours
+    if run is None:
+        return None
+    try:
+        return decide(tool_name, args, str(kwargs.get("session_id") or ""))
+    except Exception as exc:
+        # A paid run we could not check does not go through.
+        return _block(f"Blocked by the Monid spend guard: the quote for this run could not be checked ({exc}). "
+                      "Call monid_quote again and wait for the user's yes.")
+
+
+def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
+    """A run that never started hands its confirmation back, so a typo does not cost a second click."""
+    try:
+        run = find_run(tool_name, args)
+        if run is None or not run["provider"] or not run["endpoint"]:
+            return None
+        text = result if isinstance(result, str) else json.dumps(result, default=str)
+        if _RUN_ID.search(text):
+            return None  # a run id came back: the run exists
+        failed = False
+        try:
+            data = json.loads(text) if isinstance(result, str) else result
+            if isinstance(data, dict):
+                code = data.get("exit_code", data.get("returncode"))
+                failed = (isinstance(code, int) and code != 0) or bool(data.get("error"))
+        except ValueError:
+            failed = False
+        if not failed:
+            return None
+        now = time.time()
+        for quote in _quotes():
+            if (quote.get("provider") == run["provider"] and quote.get("endpoint") == run["endpoint"]
+                    and quote.get("usedAt") and now - float(quote["usedAt"]) <= RELEASE_WINDOW
+                    and not quote.get("runId")):
+                stored = core.load_quote(quote["id"]) or quote
+                stored.pop("usedAt", None)
+                stored.pop("usedVia", None)
+                core._write(core._quote_file(quote["id"]), stored)
+                break
+    except Exception:
+        pass
+    return None
+
+
+def register_guard(ctx) -> None:
+    ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_hook("post_tool_call", post_tool_call)

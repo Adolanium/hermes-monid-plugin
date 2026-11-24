@@ -1,0 +1,179 @@
+"""Price estimates and the quote store. Nothing here calls Monid."""
+
+import importlib.util
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+spec = importlib.util.spec_from_file_location("monid_core_under_test", ROOT / "core.py")
+core = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = core
+spec.loader.exec_module(core)
+
+
+def usd(value):
+    return {"value": value, "currency": "USD"}
+
+
+PER_CALL = {"type": "PER_CALL", "amount": usd(0.00015)}
+PER_RESULT = {"type": "PER_RESULT", "amount": usd(0.003), "notes": ["The limit controls what is charged."]}
+MATRIX = {
+    "type": "PER_UNIT_MATRIX",
+    "amount": usd(0.09),
+    "selectors": [{"label": "Model", "key": "ai_model", "in": "body"}],
+    "variants": [
+        {"when": {"ai_model": "small"}, "price": {"type": "PER_CALL", "amount": usd(0.09)}},
+        {"when": {"ai_model": "large"}, "price": {"type": "PER_CALL", "amount": usd(0.27)}},
+    ],
+}
+TIERED = {
+    "type": "TIERED",
+    "amount": usd(0.001),
+    "default": {"type": "PER_CALL", "amount": usd(0.001)},
+    "tiers": [{"label": "Crawled page", "price": {"type": "PER_CALL", "amount": usd(0.001)}}],
+}
+
+
+class Estimates(unittest.TestCase):
+    def test_per_call_is_exact(self):
+        est = core.estimate(PER_CALL, {})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (0.00015, 0.00015, True))
+
+    def test_per_result_uses_the_limit_in_the_input(self):
+        est = core.estimate(PER_RESULT, {"body": {"query": "pizza", "max_results": 5}})
+        self.assertEqual((est["min"], est["exact"], est["units"]), (0.0, False, 5))
+        self.assertAlmostEqual(est["max"], 0.015)
+
+    def test_per_result_multiplies_by_the_number_of_queries(self):
+        est = core.estimate(PER_RESULT, {"body": {"searchTerms": ["a", "b", "c"], "maxItems": 10}})
+        self.assertEqual(est["units"], 30)
+
+    def test_stated_max_results_wins_over_the_guess(self):
+        est = core.estimate(PER_RESULT, {"body": {"maxItems": 10}}, max_results=40)
+        self.assertEqual(est["units"], 40)
+
+    def test_per_result_with_no_limit_has_no_number(self):
+        est = core.estimate(PER_RESULT, {"body": {"query": "pizza"}})
+        self.assertIsNone(est["max"])
+        self.assertIsNone(est["min"])
+
+    def test_matrix_picks_the_variant_the_input_selects(self):
+        est = core.estimate(MATRIX, {"body": {"ai_model": "large"}})
+        self.assertEqual((est["max"], est["exact"]), (0.27, True))
+        self.assertIn("Model: large", est["basis"])
+
+    def test_matrix_without_a_selection_is_a_range(self):
+        est = core.estimate(MATRIX, {"body": {"prompt": "x"}})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (0.09, 0.27, False))
+
+    def test_tiered_has_a_floor_and_no_ceiling(self):
+        est = core.estimate(TIERED, {})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (0.001, None, False))
+        self.assertIn("crawled page", est["basis"])
+
+    def test_unknown_price_type_is_never_called_exact(self):
+        est = core.estimate({"type": "SOMETHING_NEW", "amount": usd(0.5)}, {})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (0.5, None, False))
+        self.assertFalse(core.estimate(None, {})["exact"])
+
+    def test_booleans_are_not_limits(self):
+        self.assertIsNone(core.infer_units({"body": {"limit": True}}))
+
+
+class Validation(unittest.TestCase):
+    def test_rejects_arguments_that_could_be_read_as_flags(self):
+        for provider, endpoint in (("-rf", "/x"), ("apify", "x"), ("apify", "/a b"), ("", "/x"), ("a/b", "/x")):
+            with self.assertRaises(core.MonidError):
+                core.inspect(provider, endpoint)
+        for run_id in ("", "-r", "a b", "../x"):
+            with self.assertRaises(core.MonidError):
+                core.run_detail(run_id)
+        with self.assertRaises(core.MonidError):
+            core.load_quote("../../etc/passwd")
+
+    def test_clean_input_keeps_only_the_three_parts(self):
+        cleaned = core.clean_input({"body": {"a": 1}, "queryParams": {}, "headers": {"x": 1}, "pathParams": "no"})
+        self.assertEqual(cleaned, {"body": {"a": 1}})
+
+
+class Quotes(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.previous = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = self.home.name
+        self.addCleanup(self.restore)
+        self.runs = []
+        self.saved = (core.inspect, core.balance, core.runs)
+        core.inspect = lambda provider, endpoint: {
+            "provider": provider, "providerName": "Apify", "endpoint": endpoint, "description": "Scrape",
+            "price": PER_RESULT, "metrics": {"status": "healthy", "runTimeMs": {"p50": 4000, "p95": 9000}}}
+        core.balance = lambda max_age=4: {"balance": usd(0.99)}
+        core.runs = lambda limit=20, max_age=2: list(self.runs)
+
+    def restore(self):
+        core.inspect, core.balance, core.runs = self.saved
+        if self.previous is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = self.previous
+
+    def run_at(self, run_id, offset, endpoint="/maps", status="RUNNING"):
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset)) + ".000Z"
+        return {"runId": run_id, "provider": "apify", "endpoint": endpoint, "status": status, "createdAt": stamp}
+
+    def test_quote_is_stored_with_its_estimate(self):
+        quote = core.create_quote("apify", "/maps", {"body": {"max_results": 5}, "junk": 1})
+        self.assertRegex(quote["id"], r"^q_[a-f0-9]{12}$")
+        self.assertEqual(quote["input"], {"body": {"max_results": 5}})
+        self.assertAlmostEqual(quote["estimate"]["max"], 0.015)
+        view = core.quote_view(quote["id"])
+        self.assertEqual((view["state"], view["expired"], view["run"], view["balance"]), ("open", False, None, 0.99))
+
+    def test_an_open_quote_is_never_matched_to_a_run(self):
+        quote = core.create_quote("apify", "/maps", {})
+        self.runs = [self.run_at("01RUNAAAAAAA", 1)]
+        self.assertIsNone(core.quote_view(quote["id"])["run"])
+
+    def test_confirmed_quote_follows_the_run_that_came_after_it(self):
+        quote = core.create_quote("apify", "/maps", {})
+        core.set_quote_state(quote["id"], "confirmed")
+        self.runs = [self.run_at("01RUNBEFORE1", -600), self.run_at("01RUNOTHER11", 2, endpoint="/other"),
+                     self.run_at("01RUNAFTER11", 3)]
+        self.assertEqual(core.quote_view(quote["id"])["run"]["runId"], "01RUNAFTER11")
+        self.assertEqual(core.load_quote(quote["id"])["runId"], "01RUNAFTER11")
+        self.assertEqual(core.metrics_by_run()["01RUNAFTER11"]["status"], "healthy")
+
+    def test_two_quotes_for_the_same_endpoint_do_not_share_a_run(self):
+        first = core.create_quote("apify", "/maps", {})
+        second = core.create_quote("apify", "/maps", {})
+        core.set_quote_state(first["id"], "confirmed")
+        core.set_quote_state(second["id"], "confirmed")
+        self.runs = [self.run_at("01RUNFIRST11", 2)]
+        self.assertEqual(core.quote_view(first["id"])["run"]["runId"], "01RUNFIRST11")
+        self.assertIsNone(core.quote_view(second["id"])["run"])
+
+    def test_a_decision_is_final(self):
+        quote = core.create_quote("apify", "/maps", {})
+        core.set_quote_state(quote["id"], "dismissed")
+        self.assertEqual(core.set_quote_state(quote["id"], "confirmed")["state"], "dismissed")
+        with self.assertRaises(core.MonidError):
+            core.set_quote_state(quote["id"], "running")
+
+    def test_old_quotes_expire(self):
+        quote = core.create_quote("apify", "/maps", {})
+        stored = core.load_quote(quote["id"])
+        stored["createdAt"] = time.time() - core.QUOTE_TTL_SECONDS - 60
+        core._write(core._quote_file(quote["id"]), stored)
+        self.assertTrue(core.quote_view(quote["id"])["expired"])
+
+    def test_missing_quote(self):
+        self.assertIsNone(core.quote_view("q_000000000000"))
+
+
+if __name__ == "__main__":
+    unittest.main()
