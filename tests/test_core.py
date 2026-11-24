@@ -186,6 +186,18 @@ class Quotes(unittest.TestCase):
         core._write(core._quote_file(quote["id"]), stored)
         self.assertTrue(core.quote_view(quote["id"])["expired"])
 
+    def test_recent_tools_groups_runs_by_endpoint_newest_first(self):
+        def run(run_id, endpoint, cost, offset):
+            item = self.run_at(run_id, offset, endpoint=endpoint, status="COMPLETED")
+            return dict(item, providerName="Apify", cost={"value": cost, "currency": "USD"})
+
+        self.runs = [run("01RUNNEWEST1", "/maps", 0.002, -10), run("01RUNOTHER11", "/posts", 0.01, -20),
+                     run("01RUNOLDER11", "/maps", 0.003, -30)]
+        tools = core.recent_tools()
+        self.assertEqual([t["endpoint"] for t in tools], ["/maps", "/posts"])
+        self.assertEqual((tools[0]["runs"], tools[0]["lastRunId"], tools[0]["lastCost"]), (2, "01RUNNEWEST1", 0.002))
+        self.assertAlmostEqual(tools[0]["spent"], 0.005)
+
     def test_missing_quote(self):
         self.assertIsNone(core.quote_view("q_000000000000"))
 

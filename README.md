@@ -26,7 +26,9 @@ In **Hermes Desktop** the plugin also draws three things:
   when Monid says it can be stopped.
 - **A balance chip in the status bar.** It shows what a run just cost as the
   balance drops, and opens the same list.
-- **A "Find a tool" page.** Search Monid's catalog from the sidebar. Each
+- **A "Find a tool" page.** It opens on the tools you have already run
+  (with what you spent on each, and **Use again** to reopen one with its last
+  input filled in) and Monid's categories. Search Monid's catalog from there. Each
   result shows its price, health and usual run time; opening one turns its
   input into a form, with the estimate updating as you fill it in and the
   price of each option listed. **Send to chat** opens a new chat with the

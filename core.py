@@ -163,6 +163,32 @@ def inspect(provider: str, endpoint: str) -> dict:
     return _cached(f"inspect:{provider}:{endpoint}", 60, lambda: cli("inspect", "-p", provider, "-e", endpoint))
 
 
+def recent_tools(limit: int = 50) -> list[dict]:
+    """The endpoints this workspace has run, most recent first, from its own run history."""
+    tools: dict[tuple, dict] = {}
+    for run in runs(limit=limit, max_age=20):
+        key = (run.get("provider"), run.get("endpoint"))
+        if not key[0] or not key[1]:
+            continue
+        cost = (run.get("cost") or {}).get("value")
+        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+        entry = tools.get(key)
+        if entry is None:
+            # Runs arrive newest first, so the first one seen for an endpoint is its latest.
+            entry = tools[key] = {
+                "provider": key[0], "providerName": run.get("providerName") or key[0], "endpoint": key[1],
+                "runs": 0, "spent": 0.0, "lastRunId": run.get("runId"), "lastAt": run.get("createdAt"),
+                "lastCost": cost, "lastStatus": run.get("status")}
+        entry["runs"] += 1
+        entry["spent"] += cost
+    return list(tools.values())
+
+
+def run_input(run_id: str) -> dict:
+    """The input a past run was started with, and nothing else from it."""
+    return clean_input(run_detail(run_id).get("input"))
+
+
 def discover(query: str, limit: int = 24) -> dict:
     """Search the catalog. Free."""
     text = re.sub(r"[\x00-\x1f]+", " ", str(query or "")).strip().lstrip("-").strip()[:200]

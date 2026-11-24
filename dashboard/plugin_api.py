@@ -143,3 +143,23 @@ def estimate(body: dict = Body(...)) -> dict:
     except core.MonidError as exc:
         return {"estimate": None, "error": exc.as_dict()}
     return {"estimate": core.estimate(detail.get("price"), core.clean_input(body.get("input"))), "error": None}
+
+
+@router.get("/recent")
+def recent() -> dict:
+    """The tools this workspace has already used, for the page's starting view."""
+    core = _core()
+    try:
+        return {"tools": core.recent_tools(), "error": None}
+    except core.MonidError as exc:
+        return {"tools": [], "error": exc.as_dict()}
+
+
+@router.get("/runs/{run_id}/input")
+def past_input(run_id: str) -> dict:
+    """What a past run was sent, so "Use again" can fill the form with it."""
+    core = _core()
+    try:
+        return {"input": core.run_input(run_id), "error": None}
+    except core.MonidError as exc:
+        return {"input": None, "error": exc.as_dict()}
