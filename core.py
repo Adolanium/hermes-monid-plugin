@@ -155,12 +155,61 @@ def stop_run(run_id: str) -> dict:
     return cli("runs", "stop", "-r", run_id)
 
 
+# Monid's answers sometimes come back without run times for anything, and a moment later with
+# them. The last times seen for an endpoint are kept and filled in when an answer has none, so a
+# card or a comparison does not lose its timing from one call to the next.
+_TIMES_MAX = 600
+
+
+def _times_file() -> Path:
+    return _home().parent / "run-times.json"
+
+
+def _load_times() -> dict:
+    try:
+        data = json.loads(_times_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_times(items: list[dict]) -> list[dict]:
+    """Record the run times these catalog entries carry, and give the ones that carry none the
+    last times seen for them."""
+    known = None
+    changed = False
+    for item in items:
+        if not isinstance(item, dict) or not item.get("provider") or not item.get("endpoint"):
+            continue
+        key = f"{item['provider']} {item['endpoint']}"
+        metrics = item.get("metrics") if isinstance(item.get("metrics"), dict) else None
+        times = (metrics or {}).get("runTimeMs")
+        if known is None:
+            known = _load_times()
+        if isinstance(times, dict) and isinstance(times.get("p50"), (int, float)):
+            if known.get(key) != times:
+                known[key] = {"p50": times.get("p50"), "p95": times.get("p95")}
+                changed = True
+        elif key in known:
+            item["metrics"] = {**(metrics or {}), "runTimeMs": known[key]}
+    if changed and known is not None:
+        if len(known) > _TIMES_MAX:
+            known = dict(list(known.items())[-_TIMES_MAX:])
+        try:
+            _write(_times_file(), known)
+        except OSError:
+            pass
+    return items
+
+
 def inspect(provider: str, endpoint: str) -> dict:
     if not _PROVIDER.match(provider or ""):
         raise MonidError("BAD_INPUT", "provider must be the provider slug from monid discover.")
     if not _ENDPOINT.match(endpoint or ""):
         raise MonidError("BAD_INPUT", "endpoint must be the path from monid discover, starting with '/'.")
-    return _cached(f"inspect:{provider}:{endpoint}", 60, lambda: cli("inspect", "-p", provider, "-e", endpoint))
+    detail = _cached(f"inspect:{provider}:{endpoint}", 60, lambda: cli("inspect", "-p", provider, "-e", endpoint))
+    remember_times([detail])
+    return detail
 
 
 def recent_tools(limit: int = 50) -> list[dict]:
@@ -195,7 +244,9 @@ def discover(query: str, limit: int = 24) -> dict:
     if not text:
         raise MonidError("BAD_INPUT", "Type what you are looking for.")
     limit = max(1, min(int(limit), 50))
-    return _cached(f"discover:{limit}:{text.lower()}", 120, lambda: cli("discover", "-q", text, "-l", str(limit)))
+    found = _cached(f"discover:{limit}:{text.lower()}", 120, lambda: cli("discover", "-q", text, "-l", str(limit)))
+    remember_times([item for item in (found.get("results") or []) if isinstance(item, dict)])
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -485,9 +536,12 @@ def quote_view(quote_id: str) -> dict | None:
         quote["run"] = match
 
     try:
-        quote["balance"] = (balance().get("balance") or {}).get("value")
+        # An open card asks every few seconds, so a balance this fresh is fresh enough.
+        quote["balance"] = (balance(max_age=20).get("balance") or {}).get("value")
     except MonidError:
         quote["balance"] = quote.get("balanceAtQuote")
+    quote["allowance"] = get_allowance(quote.get("sessionId"))
+    quote["canAllow"] = bool(quote.get("sessionId"))
     return quote
 
 
@@ -502,3 +556,162 @@ def metrics_by_run() -> dict[str, dict]:
         if quote.get("runId") and isinstance(quote.get("metrics"), dict):
             found[quote["runId"]] = quote["metrics"]
     return found
+
+
+# ---------------------------------------------------------------------------
+# Allowances: "do not ask me under this much, in this chat"
+# ---------------------------------------------------------------------------
+
+ALLOWANCE_MAX = 5.0
+ALLOWANCE_TTL_SECONDS = 24 * 3600
+
+
+def _allowance_file() -> Path:
+    return _home().parent / "allowances.json"
+
+
+def _allowances() -> dict:
+    try:
+        data = json.loads(_allowance_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    now = time.time()
+    return {sid: entry for sid, entry in data.items()
+            if isinstance(entry, dict) and now - float(entry.get("setAt") or 0) <= ALLOWANCE_TTL_SECONDS}
+
+
+def _allowance_view(entry: dict) -> dict:
+    limit, spent = float(entry.get("limit") or 0), float(entry.get("spent") or 0)
+    return {"limit": limit, "spent": max(0.0, spent), "remaining": max(0.0, limit - spent),
+            "setAt": entry.get("setAt"), "runs": int(entry.get("runs") or 0)}
+
+
+def get_allowance(session_id: str | None) -> dict | None:
+    entry = _allowances().get(session_id or "")
+    return _allowance_view(entry) if entry else None
+
+
+def all_allowances() -> dict[str, dict]:
+    return {sid: _allowance_view(entry) for sid, entry in _allowances().items()}
+
+
+def set_allowance(session_id: str, limit) -> dict | None:
+    """Set, replace or (with 0) clear the amount a chat may spend without asking."""
+    if not session_id:
+        raise MonidError("BAD_INPUT", "This quote is not tied to a chat, so it cannot carry an allowance.")
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 0 or limit > ALLOWANCE_MAX:
+        raise MonidError("BAD_INPUT", f"An allowance is an amount between $0 and ${ALLOWANCE_MAX:.0f}.")
+    data = _allowances()
+    if limit == 0:
+        data.pop(session_id, None)
+    else:
+        data[session_id] = {"limit": float(limit), "spent": 0.0, "setAt": time.time(), "runs": 0}
+    _write(_allowance_file(), data)
+    return get_allowance(session_id)
+
+
+def charge_allowance(session_id: str, amount: float, runs: int = 0) -> None:
+    data = _allowances()
+    entry = data.get(session_id)
+    if not entry:
+        return
+    entry["spent"] = max(0.0, float(entry.get("spent") or 0) + float(amount))
+    entry["runs"] = max(0, int(entry.get("runs") or 0) + runs)
+    _write(_allowance_file(), data)
+
+
+def worst_case(quote: dict) -> float | None:
+    """The most a quoted run can cost, or None when that has no ceiling."""
+    high = (quote.get("estimate") or {}).get("max")
+    return float(high) if isinstance(high, (int, float)) and not isinstance(high, bool) else None
+
+
+# ---------------------------------------------------------------------------
+# What was actually charged
+# ---------------------------------------------------------------------------
+
+def settle_quotes(recent: list[dict]) -> None:
+    """Once a quoted run has finished, record what it was charged. A run let through on an
+    allowance had its worst case set aside; this swaps that for the real amount."""
+    by_id = {run.get("runId"): run for run in recent}
+    for path in _home().glob("q_*.json"):
+        try:
+            quote = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if quote.get("charged") is not None or not quote.get("runId"):
+            continue
+        run = by_id.get(quote["runId"])
+        if not run or run.get("status") not in TERMINAL:
+            continue
+        cost = (run.get("cost") or {}).get("value")
+        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+        quote["charged"] = cost
+        if quote.get("usedVia") == "allowance" and quote.get("sessionId") and quote.get("reserved") is not None:
+            charge_allowance(quote["sessionId"], cost - float(quote["reserved"]))
+        _write(path, quote)
+
+
+def spend_by_session() -> dict[str, float]:
+    totals: dict[str, float] = {}
+    for path in _home().glob("q_*.json"):
+        try:
+            quote = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if quote.get("sessionId") and isinstance(quote.get("charged"), (int, float)):
+            totals[quote["sessionId"]] = totals.get(quote["sessionId"], 0.0) + float(quote["charged"])
+    return totals
+
+
+def spend_summary(limit: int = 50, days: int = 14) -> dict:
+    """Spend by day and by provider, from the workspace's own recent runs."""
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).date()
+    by_day = {(today - timedelta(days=offset)).isoformat(): {"amount": 0.0, "runs": 0} for offset in range(days)}
+    by_provider: dict[str, dict] = {}
+    total, count = 0.0, 0
+    for run in runs(limit=limit, max_age=20):
+        cost = (run.get("cost") or {}).get("value")
+        cost = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
+        stamp = _epoch(run.get("createdAt"))
+        if stamp is None:
+            continue
+        day = datetime.fromtimestamp(stamp, timezone.utc).date().isoformat()
+        if day in by_day:
+            by_day[day]["amount"] += cost
+            by_day[day]["runs"] += 1
+        name = run.get("providerName") or run.get("provider") or "Unknown"
+        entry = by_provider.setdefault(name, {"name": name, "amount": 0.0, "runs": 0})
+        entry["amount"] += cost
+        entry["runs"] += 1
+        total += cost
+        count += 1
+    return {"days": [{"date": day, **by_day[day]} for day in sorted(by_day)],
+            "providers": sorted(by_provider.values(), key=lambda p: (-p["amount"], -p["runs"]))[:8],
+            "total": total, "runs": count}
+
+
+_result_cache: dict[str, dict] = {}
+
+
+def _run_result(run_id: str, results_module) -> dict:
+    """A run as its result card draws it: status, cost and a view of the output. ``results_module``
+    is results.py, handed in because this file is loaded both inside and outside the package."""
+    if run_id in _result_cache:
+        return _result_cache[run_id]
+    detail = run_detail(run_id)
+    response = detail.get("providerResponse")
+    out = {"runId": detail.get("runId"), "provider": detail.get("provider"),
+           "providerName": detail.get("providerName") or detail.get("provider"), "endpoint": detail.get("endpoint"),
+           "status": detail.get("status"), "cost": detail.get("cost"), "resultCount": detail.get("resultCount"),
+           "createdAt": detail.get("createdAt"), "startedAt": detail.get("startedAt"),
+           "completedAt": detail.get("completedAt"),
+           "httpStatus": response.get("httpStatus") if isinstance(response, dict) else None,
+           "view": results_module.view(detail.get("output")) if detail.get("status") == "COMPLETED" else None}
+    if out["status"] in TERMINAL:
+        if len(_result_cache) > 60:
+            _result_cache.clear()
+        _result_cache[run_id] = out
+    return out

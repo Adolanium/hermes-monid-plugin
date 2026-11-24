@@ -21,6 +21,14 @@ In **Hermes Desktop** the plugin also draws three things:
   and usual run time, and what your balance will be afterwards. **Run** and
   **Cancel** send your answer into the chat as your own message. Once you
   confirm, the card follows the run and ends with what it was charged.
+- **Results in the card.** When the run finishes, the card draws what came
+  back by kind: places with a dot map of where they sit, products with
+  pictures and prices, posts, generated images and video, or a sortable
+  table. Clicking a finished run in the pane opens its results too.
+- **A per-chat allowance.** Under a quote you can let that chat spend up to
+  $0.01, $0.05 or $0.25 without asking, for a day. A meter under the composer
+  shows what is left. Only a quoted run whose worst-case price fits is let
+  through; anything open-ended, or over what is left, still asks.
 - **A Monid pane.** Your balance and recent runs. A run in flight shows its
   time against the endpoint's typical and tail run times, with a Stop button
   when Monid says it can be stopped.
@@ -33,7 +41,11 @@ In **Hermes Desktop** the plugin also draws three things:
   input into a form, with the estimate updating as you fill it in and the
   price of each option listed. **Send to chat** opens a new chat with the
   request written out. Searching and looking are free, and the run still goes
-  through the quote card.
+  through the quote card. The page also shows spend by day and by provider,
+  lets you compare two or three tools side by side, and keeps tools you pin
+  with their input filled in.
+- **Spend per chat.** A chat that has spent through Monid shows the amount on
+  its row in the sidebar.
 
 ## Disclosure
 
@@ -71,8 +83,16 @@ third-party marketplace**. Before installing, know that:
   script, or the `monid_run` MCP tool). A run whose quote you confirmed on
   the card goes ahead once. A run with a quote nobody clicked goes to
   Hermes's own approval prompt. A run with no quote is blocked. It is a guard
-  against a skipped step, not a sandbox, and it also stops a command that
-  merely contains the words `monid run`. To turn it off, disable the plugin.
+  against a skipped step, not a sandbox. It reads only the tools that can
+  start a process (the terminal and code execution), so a terminal command
+  that merely contains the words `monid run` is stopped too. To turn it off, disable the plugin.
+- **Results load pictures from the web.** A result card shows the images and
+  video a provider returned by loading their `https` links, so those hosts see
+  a request from your machine. Result text is shown as plain text only.
+- **Allowances are yours to set.** The agent cannot set or raise one. They
+  live in `<hermes home>/plugin-data/monid/allowances.json`, end after 24
+  hours, and are capped at $5. Pinned tools are kept in the Desktop app's own
+  storage.
 - **No telemetry.** The Desktop half talks only to that local backend; your
   API key stays in the CLI's own config and is never read.
 
@@ -118,10 +138,11 @@ mcp_servers:
 plugin.yaml               Hermes native plugin manifest
 __init__.py               register(ctx) — the monid_quote tool and the monid:monid skill
 tools.py                  monid_quote: price a run, store the quote, never run it
-guard.py                  Spend guard: no paid run without a confirmed quote
+guard.py                  Spend guard: no paid run without a confirmed quote or a covering allowance
+results.py                Shapes a run's output for the result card
 core.py                   CLI calls, price estimates and the quote store (shared)
 dashboard/plugin_api.py   Local backend for the Desktop surfaces (/api/plugins/monid/)
-desktop/plugin.js         Hermes Desktop: quote card, Monid pane, balance chip, tool page
+desktop/plugin.js         Hermes Desktop: quote and result cards, pane, balance chip, tool page
 skills/monid/SKILL.md     The Monid skill, adapted for Hermes (see below)
 tests/                    Price-estimate, quote-store and guard tests (no network)
 ```

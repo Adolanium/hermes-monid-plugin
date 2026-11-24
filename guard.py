@@ -7,12 +7,15 @@ Monid run (``monid run`` in a shell or script, or the ``monid_run`` MCP tool):
 
 - a quote for that endpoint was confirmed on its card in the last ten minutes: the run goes ahead,
   once;
+- the person gave this chat an allowance and the quoted run's worst case fits in what is left: the
+  run goes ahead, and the amount comes off the allowance;
 - a quote exists but nobody clicked it (a typed yes, or a surface with no card): the call goes to
   Hermes's own approval prompt, which works everywhere;
 - no quote: the call is blocked, and the message tells the agent to quote first.
 
 It is a guard against a skipped step, not a sandbox: a command built to hide what it runs is out of
-scope. Free calls (discover, inspect, balance, runs, the sfs file store) are never touched.
+scope. It reads only the tools that can start a process; a search or a message that merely contains
+the words `monid run` is not a run. Free calls (discover, inspect, balance, runs, the sfs file store) are never touched.
 
 Hermes blocks a tool whose hook raises, so nothing in here may raise on an ordinary call.
 """
@@ -29,11 +32,12 @@ CONFIRM_WINDOW = 10 * 60   # how long a click on Run stays good for
 RELEASE_WINDOW = 3 * 60    # a run that never started gives its confirmation back within this
 FREE_PROVIDERS = {"sfs"}   # the workspace file store: signing an upload or a download is free
 
-# `monid run`, `npx @monid-ai/cli run`, and the argv form scripts use: ["monid", "run", ...].
+# `monid run`, `npx @monid-ai/cli run`, the CLI's own script run through node
+# (`node .../@monid-ai/cli/dist/index.js run`), and the argv form scripts use: ["monid", "run", ...].
 # `monid runs get` is a free read and must not match.
 _RUN = re.compile(
     r"""(?<![\w.@-])monid(?:\.cmd|\.exe)?["']?\s*(?:,\s*)?["']?run(?![\w-])"""
-    r"""|@monid-ai/cli(?:@[\w.\-]+)?["']?\s*(?:,\s*)?["']?run(?![\w-])""")
+    r"""|@monid-ai/cli(?:@[\w.\-]+)?(?:/[\w./\-]*)?["']?\s*(?:,\s*)?["']?run(?![\w-])""")
 _PROVIDER = re.compile(r"""(?:(?<![\w-])-p|--provider)["']?[\s,=]+["']?([A-Za-z0-9][A-Za-z0-9._-]*)""")
 _ENDPOINT = re.compile(r"""(?:(?<![\w-])-e|--endpoint)["']?[\s,=]+["']?(/[^\s"',;|&)]*)""")
 _RUN_ID = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{26}\b")
@@ -53,6 +57,16 @@ def _strings(value, out: list[str], budget: list[int]) -> None:
             _strings(item, out, budget)
 
 
+# The tools that can start a process. Only these are read for a `monid run` command.
+_EXEC_TOOLS = {"terminal", "execute_code"}
+_EXEC_HINTS = ("terminal", "shell", "bash", "exec_command", "run_command")
+
+
+def _runs_commands(name: str) -> bool:
+    lowered = name.lower()
+    return lowered in _EXEC_TOOLS or (not lowered.startswith("browser") and any(h in lowered for h in _EXEC_HINTS))
+
+
 def find_run(tool_name: str, args) -> dict | None:
     """The paid run this tool call would start, or None. ``provider``/``endpoint`` are None when
     the call does not spell them out."""
@@ -64,8 +78,9 @@ def find_run(tool_name: str, args) -> dict | None:
             return None
         return {"provider": provider, "endpoint": str(args.get("endpoint") or "") or None, "count": 1,
                 "input": core.clean_input(args.get("input")), "exact": True}
-    if "monid" in name:
-        return None  # every other monid_* tool is a free read, or asks on its own
+    if not _runs_commands(name):
+        # Anything else only carries text: a search, a note, a message. Words in it start nothing.
+        return None
 
     parts: list[str] = []
     _strings(args, parts, [200_000])
@@ -122,6 +137,23 @@ def _use(quote: dict, via: str) -> None:
     core._write(core._quote_file(quote["id"]), stored)
 
 
+def _covered(quote: dict) -> bool:
+    """Let a quoted run through on the chat's allowance: only when the most it can cost is known
+    and fits in what is left. The worst case is set aside now and swapped for the real charge
+    once the run has finished (core.settle_quotes)."""
+    session = quote.get("sessionId")
+    most = core.worst_case(quote)
+    allowance = core.get_allowance(session)
+    if not session or most is None or not allowance or most > allowance["remaining"] + 1e-9:
+        return False
+    core.charge_allowance(session, most, runs=1)
+    stored = core.load_quote(quote["id"]) or quote
+    stored.update({"usedAt": time.time(), "usedVia": "allowance", "state": "confirmed",
+                   "decidedAt": time.time(), "reserved": most})
+    core._write(core._quote_file(quote["id"]), stored)
+    return True
+
+
 def _block(message: str) -> dict:
     return {"action": "block", "message": message}
 
@@ -164,6 +196,8 @@ def decide(tool_name: str, args, session_id: str = "") -> dict | None:
             return None
     for quote in fresh:
         if quote.get("state") == "open" and now - float(quote.get("createdAt") or 0) <= core.QUOTE_TTL_SECONDS:
+            if _covered(quote):
+                return None
             _use(quote, "approval")
             return {"action": "approve",
                     "message": f"Monid run: {quote.get('providerName') or run['provider']} {run['endpoint']}, "
@@ -222,6 +256,12 @@ def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
                     and quote.get("usedAt") and now - float(quote["usedAt"]) <= RELEASE_WINDOW
                     and not quote.get("runId")):
                 stored = core.load_quote(quote["id"]) or quote
+                if stored.get("usedVia") == "allowance" and stored.get("sessionId"):
+                    # Nothing ran, so the amount set aside goes back and the quote is open again.
+                    core.charge_allowance(stored["sessionId"], -float(stored.get("reserved") or 0), runs=-1)
+                    stored["state"] = "open"
+                    stored.pop("decidedAt", None)
+                    stored.pop("reserved", None)
                 stored.pop("usedAt", None)
                 stored.pop("usedVia", None)
                 core._write(core._quote_file(quote["id"]), stored)

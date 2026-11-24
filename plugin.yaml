@@ -1,5 +1,5 @@
 name: monid
-version: 0.6.0
+version: 0.7.0
 description: >-
   Connect your agent to third-party tools and APIs (web search and scraping,
   people and company data, social media, media generation, email and phone)

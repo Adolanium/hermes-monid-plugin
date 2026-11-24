@@ -198,6 +198,23 @@ class Quotes(unittest.TestCase):
         self.assertEqual((tools[0]["runs"], tools[0]["lastRunId"], tools[0]["lastCost"]), (2, "01RUNNEWEST1", 0.002))
         self.assertAlmostEqual(tools[0]["spent"], 0.005)
 
+    def test_run_times_are_remembered_when_an_answer_has_none(self):
+        with_times = {"provider": "apify", "endpoint": "/maps",
+                      "metrics": {"status": "stable", "runTimeMs": {"p50": 4000, "p95": 9000}}}
+        core.remember_times([dict(with_times)])
+        bare = [{"provider": "apify", "endpoint": "/maps", "metrics": {"status": "healthy"}},
+                {"provider": "apify", "endpoint": "/never-seen", "metrics": {"status": "stable"}},
+                {"provider": "apify", "endpoint": "/maps"}]
+        core.remember_times(bare)
+        self.assertEqual(bare[0]["metrics"], {"status": "healthy", "runTimeMs": {"p50": 4000, "p95": 9000}})
+        self.assertNotIn("runTimeMs", bare[1]["metrics"])
+        self.assertEqual(bare[2]["metrics"]["runTimeMs"]["p50"], 4000)
+        newer = dict(with_times, metrics={"status": "stable", "runTimeMs": {"p50": 5000, "p95": 9500}})
+        core.remember_times([newer])
+        again = [{"provider": "apify", "endpoint": "/maps", "metrics": {}}]
+        core.remember_times(again)
+        self.assertEqual(again[0]["metrics"]["runTimeMs"]["p50"], 5000)
+
     def test_missing_quote(self):
         self.assertIsNone(core.quote_view("q_000000000000"))
 

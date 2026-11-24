@@ -4,7 +4,9 @@
  *  - a quote card in the chat: what a run will cost, from Monid's own price, with Run and Cancel;
  *  - a runs pane: recent runs, live progress for the ones in flight, what each one was charged;
  *  - a balance chip in the status bar;
- *  - a page for searching Monid's tools, with each tool's input as a form and a live estimate.
+ *  - a page for searching Monid's tools, with each tool's input as a form and a live estimate;
+ *  - a finished run's results, drawn by kind: places, products, posts, media, or a table;
+ *  - a per-chat allowance, tools side by side, spend by day, and pinned tools.
  *
  * Nothing here starts a paid run. Run sends the person's yes into the chat as their own message,
  * and the agent runs it from there. Every backend call is a free read, except Stop, which the
@@ -20,6 +22,7 @@
 import {
   atom,
   Button,
+  COMPOSER_AREAS,
   GlyphSpinner,
   host,
   Input,
@@ -29,6 +32,7 @@ import {
   PopoverTrigger,
   ROUTES_AREA,
   SearchField,
+  SESSION_ROW_AREAS,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
   Textarea,
@@ -262,10 +266,9 @@ function outcome(run) {
     parts.push(cost === 0 ? 'Not charged' : `Charged ${money(cost)}`)
   }
 
+  // Monid's result count is what it billed for, not how many things came back, so it is not shown.
   if (typeof run.httpStatus === 'number' && run.httpStatus >= 400) {
     parts.push(`provider answered ${run.httpStatus}`)
-  } else if (typeof run.resultCount === 'number') {
-    parts.push(`${run.resultCount} result${run.resultCount === 1 ? '' : 's'}`)
   }
 
   return parts.join(' · ')
@@ -546,11 +549,13 @@ function useQuote(id) {
 
         const quote = data.quote
         const waiting = quote && quote.state === 'confirmed' && (!quote.run || isActive(quote.run))
+        // An open quote can be settled elsewhere: by the chat's allowance, or Hermes's approval prompt.
+        const undecided = quote && quote.state === 'open' && !quote.expired && Date.now() - started < 5 * 60000
         // A quote the tool wrote a moment ago can reach the card before the file does.
         const missing = !quote && Date.now() - started < 8000
 
-        if ((waiting && Date.now() - started < 15 * 60000) || missing) {
-          timer = window.setTimeout(load, missing ? 1200 : 2500)
+        if ((waiting && Date.now() - started < 15 * 60000) || missing || undecided) {
+          timer = window.setTimeout(load, missing ? 1200 : undecided ? 3500 : 2500)
         }
       } catch (error) {
         if (live) {
@@ -678,7 +683,11 @@ function QuoteCard({ id, sessionId }) {
                   jsx(Button, { variant: 'link', size: 'xs', onClick: () => os?.openExternal?.(DASHBOARD), children: 'Open Monid' })
                 ]
               })
-            : null
+            : null,
+          quote.usedVia === 'allowance'
+            ? jsx('div', { style: { ...S.muted, fontSize: 11 }, children: "Ran without asking: this chat's allowance covered it." })
+            : null,
+          run.status === 'COMPLETED' && run.resultCount !== 0 ? jsx(ResultView, { runId: run.runId, brief: true, bare: true }) : null
         ]
       })
     }
@@ -691,17 +700,25 @@ function QuoteCard({ id, sessionId }) {
     }
 
     return jsxs('div', {
-      style: { ...S.pad, ...S.divider, ...S.row },
+      style: { ...S.pad, ...S.divider, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
       children: [
-        jsx(Button, {
-          size: 'sm',
-          disabled: busy || short,
-          onClick: confirm,
-          children: estimate.exact && typeof estimate.max === 'number' ? `Run · ${label}` : 'Run'
+        jsxs('div', {
+          style: S.row,
+          children: [
+            jsx(Button, {
+              size: 'sm',
+              disabled: busy || short,
+              onClick: confirm,
+              children: estimate.exact && typeof estimate.max === 'number' ? `Run · ${label}` : 'Run'
+            }),
+            jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: cancel, children: 'Cancel' }),
+            short
+              ? jsx(Button, { size: 'xs', variant: 'link', onClick: () => os?.openExternal?.(WALLET), children: 'Top up' })
+              : null
+          ]
         }),
-        jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: cancel, children: 'Cancel' }),
-        short
-          ? jsx(Button, { size: 'xs', variant: 'link', onClick: () => os?.openExternal?.(WALLET), children: 'Top up' })
+        quote.canAllow
+          ? jsx(AllowanceRow, { quote, onChange: allowance => setState(current => ({ ...current, quote: { ...current.quote, allowance } })) })
           : null
       ]
     })
@@ -880,8 +897,12 @@ function RunRow({ run, now }) {
     }
   }
 
+  const viewable = run.status === 'COMPLETED' && run.resultCount !== 0
+
   return jsxs('div', {
-    style: { display: 'grid', gap: 6, padding: '9px 12px', borderBottom: line },
+    onClick: viewable ? () => openResult(run.runId) : undefined,
+    title: viewable ? 'Show the results' : undefined,
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, padding: '9px 12px', borderBottom: line, cursor: viewable ? 'pointer' : 'default' },
     children: [
       jsxs('div', {
         style: S.between,
@@ -911,9 +932,9 @@ function RunRow({ run, now }) {
                   run.status === 'COMPLETED'
                     ? typeof run.httpStatus === 'number' && run.httpStatus >= 400
                       ? `Provider answered ${run.httpStatus}`
-                      : typeof run.resultCount === 'number'
-                        ? `${run.resultCount} result${run.resultCount === 1 ? '' : 's'}`
-                        : ''
+                      : run.resultCount === 0
+                        ? 'Nothing came back'
+                        : 'Show results'
                     : statusLabel(run.status)
               }),
               jsx('span', { children: elapsed == null ? '' : seconds(elapsed) })
@@ -1091,6 +1112,950 @@ function WalletChip() {
 }
 
 // ---------------------------------------------------------------------------
+// Results: what a finished run found, drawn by kind
+// ---------------------------------------------------------------------------
+
+const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/
+
+function compact(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return ''
+  }
+
+  if (value >= 1e6) {
+    return `${(value / 1e6).toFixed(value >= 1e7 ? 0 : 1)}M`
+  }
+
+  if (value >= 1e3) {
+    return `${(value / 1e3).toFixed(value >= 1e4 ? 0 : 1)}K`
+  }
+
+  return String(Math.round(value))
+}
+
+/** Result text comes from a third party. It is only ever drawn as text; links open outside. */
+const openLink = url => {
+  if (typeof url === 'string' && url.startsWith('https://')) {
+    void os?.openExternal?.(url)
+  }
+}
+
+function Stars({ rating, reviews }) {
+  if (typeof rating !== 'number') {
+    return null
+  }
+
+  return jsxs('span', {
+    style: { ...S.row, gap: 4, fontSize: 12, ...S.num, whiteSpace: 'nowrap' },
+    children: [
+      jsx('span', { style: { color: 'var(--ui-yellow)' }, children: '★' }),
+      jsx('span', { style: { fontWeight: 600 }, children: rating.toFixed(1) }),
+      typeof reviews === 'number' ? jsx('span', { style: S.muted, children: `(${compact(reviews)})` }) : null
+    ]
+  })
+}
+
+/**
+ * Where the places sit relative to each other. Positions only: there is no street map under it,
+ * so nothing is fetched to draw it.
+ */
+function DotMap({ items, active, onActive }) {
+  const points = items.map((item, index) => ({ ...item, index })).filter(item => typeof item.lat === 'number' && typeof item.lng === 'number')
+
+  if (points.length < 2) {
+    return null
+  }
+
+  const W = 320
+  const H = 220
+  const pad = 22
+  const midLat = points.reduce((sum, p) => sum + p.lat, 0) / points.length
+  const squash = Math.max(0.1, Math.cos((midLat * Math.PI) / 180))
+  const xs = points.map(p => p.lng * squash)
+  const ys = points.map(p => p.lat)
+  const minX = Math.min(...xs)
+  const minY = Math.min(...ys)
+  const spanX = Math.max(Math.max(...xs) - minX, 1e-6)
+  const spanY = Math.max(Math.max(...ys) - minY, 1e-6)
+  const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY)
+  const offX = (W - spanX * scale) / 2
+  const offY = (H - spanY * scale) / 2
+  const most = Math.max(...points.map(p => p.reviews || 1))
+
+  return jsxs('svg', {
+    viewBox: `0 0 ${W} ${H}`,
+    role: 'img',
+    'aria-label': 'Where the places are, relative to each other',
+    style: { width: '100%', height: 'auto', display: 'block', borderRadius: 8, background: tint('var(--ui-text-tertiary)', 8) },
+    children: [
+      ...[1, 2, 3].map(n => jsx('line', { x1: (W / 4) * n, y1: 0, x2: (W / 4) * n, y2: H, stroke: 'var(--ui-stroke-secondary)', strokeWidth: 0.5 }, `v${n}`)),
+      ...[1, 2].map(n => jsx('line', { x1: 0, y1: (H / 3) * n, x2: W, y2: (H / 3) * n, stroke: 'var(--ui-stroke-secondary)', strokeWidth: 0.5 }, `h${n}`)),
+      ...points
+        .slice()
+        .sort((a, b) => (a.index === active ? 1 : 0) - (b.index === active ? 1 : 0))
+        .map(point => {
+          const x = offX + (point.lng * squash - minX) * scale
+          const y = H - offY - (point.lat - minY) * scale
+          const on = point.index === active
+          const r = 4 + 5 * Math.sqrt((point.reviews || 1) / most)
+
+          return jsxs(
+            'g',
+            {
+              onMouseEnter: () => onActive(point.index),
+              onMouseLeave: () => onActive(null),
+              style: { cursor: 'default' },
+              children: [
+                jsx('circle', { cx: x, cy: y, r: on ? r + 3 : r, fill: tint('var(--ui-accent)', on ? 55 : 28), stroke: 'var(--ui-accent)', strokeWidth: on ? 1.5 : 1 }),
+                point.index < 9 || on
+                  ? jsx('text', {
+                      x,
+                      y: y + 3,
+                      textAnchor: 'middle',
+                      fontSize: 8,
+                      fontWeight: 700,
+                      fill: 'var(--ui-text-primary)',
+                      style: { pointerEvents: 'none' },
+                      children: point.index + 1
+                    })
+                  : null
+              ]
+            },
+            point.index
+          )
+        })
+    ]
+  })
+}
+
+function Places({ items, limit }) {
+  const [active, setActive] = useState(null)
+  const shown = items.slice(0, limit)
+
+  return jsxs('div', {
+    style: { display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' },
+    children: [
+      jsxs('div', {
+        style: { flex: '1 1 220px', minWidth: 200, maxWidth: 360, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4 },
+        children: [
+          jsx(DotMap, { items: shown, active, onActive: setActive }),
+          jsx('span', { style: { ...S.muted, fontSize: 10 }, children: 'Positions relative to each other. Bigger dots have more reviews.' })
+        ]
+      }),
+      jsx('div', {
+        style: { flex: '2 1 260px', minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+        children: shown.map((item, index) =>
+          jsxs(
+            'div',
+            {
+              onMouseEnter: () => setActive(index),
+              onMouseLeave: () => setActive(null),
+              onClick: () => openLink(item.url),
+              style: {
+                display: 'grid',
+                gridTemplateColumns: '18px minmax(0, 1fr) auto',
+                columnGap: 8,
+                alignItems: 'baseline',
+                padding: '5px 6px',
+                borderRadius: 6,
+                cursor: item.url ? 'pointer' : 'default',
+                background: active === index ? tint('var(--ui-accent)', 12) : 'transparent'
+              },
+              children: [
+                jsx('span', { style: { ...S.muted, ...S.num, fontSize: 11 }, children: index + 1 }),
+                jsxs('span', {
+                  style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+                  children: [
+                    jsx('span', { dir: 'auto', style: { fontWeight: 550, fontSize: 13, ...S.clip }, children: item.title }),
+                    item.subtitle ? jsx('span', { dir: 'auto', style: { ...S.muted, fontSize: 11, ...S.clip }, children: item.subtitle }) : null
+                  ]
+                }),
+                jsx(Stars, { rating: item.rating, reviews: item.reviews })
+              ]
+            },
+            index
+          )
+        )
+      })
+    ]
+  })
+}
+
+function Thumb({ src, ratio = '1 / 1' }) {
+  const [broken, setBroken] = useState(false)
+
+  if (!src || broken) {
+    return jsx('div', { style: { aspectRatio: ratio, borderRadius: 7, background: tint('var(--ui-text-tertiary)', 10) } })
+  }
+
+  return jsx('img', {
+    src,
+    alt: '',
+    loading: 'lazy',
+    referrerPolicy: 'no-referrer',
+    onError: () => setBroken(true),
+    style: { width: '100%', aspectRatio: ratio, objectFit: 'cover', borderRadius: 7, display: 'block', background: tint('var(--ui-text-tertiary)', 10) }
+  })
+}
+
+function Products({ items, limit }) {
+  return jsx('div', {
+    style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(132px, 1fr))', gap: 10 },
+    children: items.slice(0, limit).map((item, index) =>
+      jsxs(
+        'div',
+        {
+          onClick: () => openLink(item.url),
+          style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5, alignContent: 'start', cursor: item.url ? 'pointer' : 'default' },
+          children: [
+            jsx(Thumb, { src: item.image }),
+            jsx('span', {
+              dir: 'auto',
+              style: { fontSize: 12, fontWeight: 550, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
+              children: item.title
+            }),
+            jsxs('span', {
+              style: { ...S.between, fontSize: 12 },
+              children: [jsx('span', { style: { fontWeight: 650, ...S.num }, children: item.price || '' }), jsx(Stars, { rating: item.rating, reviews: item.reviews })]
+            }),
+            item.subtitle ? jsx('span', { dir: 'auto', style: { ...S.muted, fontSize: 11, ...S.clip }, children: item.subtitle }) : null
+          ]
+        },
+        index
+      )
+    )
+  })
+}
+
+function Media({ media, limit }) {
+  return jsx('div', {
+    style: { display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${media.length === 1 ? 260 : 170}px, 1fr))`, gap: 10 },
+    children: media.slice(0, limit).map((item, index) =>
+      item.video
+        ? jsx('video', { src: item.url, controls: true, preload: 'metadata', style: { width: '100%', borderRadius: 8, display: 'block' } }, index)
+        : jsx('div', { onClick: () => openLink(item.url), style: { cursor: 'pointer' }, children: jsx(Thumb, { src: item.url, ratio: 'auto' }) }, index)
+    )
+  })
+}
+
+function Posts({ items, limit }) {
+  return jsx('div', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
+    children: items.slice(0, limit).map((item, index) =>
+      jsxs(
+        'div',
+        {
+          onClick: () => openLink(item.url),
+          style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5, padding: '9px 11px', borderRadius: 8, border: line, cursor: item.url ? 'pointer' : 'default' },
+          children: [
+            jsxs('span', {
+              style: { ...S.between, fontSize: 12 },
+              children: [
+                jsxs('span', {
+                  style: { ...S.row, gap: 7 },
+                  children: [item.author ? jsx(Monogram, { name: item.author, size: 20 }) : null, jsx('span', { dir: 'auto', style: { fontWeight: 600, ...S.clip }, children: item.author || item.title || '' })]
+                }),
+                jsx('span', { style: { ...S.muted, fontSize: 11, whiteSpace: 'nowrap' }, children: item.date || '' })
+              ]
+            }),
+            jsx('span', {
+              dir: 'auto',
+              style: { fontSize: 13, display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' },
+              children: item.text
+            }),
+            jsx('span', {
+              style: { ...S.row, gap: 12, ...S.muted, ...S.num, fontSize: 11 },
+              children: [
+                ['♥', item.likes],
+                ['↻', item.shares],
+                ['👁', item.views]
+              ]
+                .filter(([, value]) => typeof value === 'number')
+                .map(([glyph, value]) => jsx('span', { children: `${glyph} ${compact(value)}` }, glyph))
+            })
+          ]
+        },
+        index
+      )
+    )
+  })
+}
+
+function Cards({ items, limit }) {
+  return jsx('div', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6 },
+    children: items.slice(0, limit).map((item, index) =>
+      jsxs(
+        'div',
+        {
+          onClick: () => openLink(item.url),
+          style: { display: 'grid', gridTemplateColumns: item.image ? '56px minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: 10, padding: '6px 6px', borderRadius: 7, cursor: item.url ? 'pointer' : 'default' },
+          children: [
+            item.image ? jsx(Thumb, { src: item.image }) : null,
+            jsxs('span', {
+              style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2, alignContent: 'start' },
+              children: [
+                jsx('span', { dir: 'auto', style: { fontWeight: 550, fontSize: 13, ...S.clip }, children: item.title }),
+                item.text || item.subtitle
+                  ? jsx('span', {
+                      dir: 'auto',
+                      style: { ...S.muted, fontSize: 12, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
+                      children: item.text || item.subtitle
+                    })
+                  : null
+              ]
+            })
+          ]
+        },
+        index
+      )
+    )
+  })
+}
+
+function Table({ columns, rows, limit }) {
+  const [sort, setSort] = useState(null)
+  const ordered = sort
+    ? rows.slice().sort((a, b) => {
+        const left = a[sort.index]
+        const right = b[sort.index]
+        const numeric = left !== '' && right !== '' && !Number.isNaN(Number(left)) && !Number.isNaN(Number(right))
+        const order = numeric ? Number(left) - Number(right) : String(left).localeCompare(String(right))
+
+        return sort.down ? -order : order
+      })
+    : rows
+  const cell = { padding: '5px 9px', textAlign: 'left', borderBottom: line, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }
+
+  return jsx('div', {
+    style: { overflowX: 'auto', border: line, borderRadius: 8 },
+    children: jsxs('table', {
+      style: { width: '100%', borderCollapse: 'collapse', fontSize: 12 },
+      children: [
+        jsx('thead', {
+          children: jsx('tr', {
+            children: columns.map((column, index) =>
+              jsx(
+                'th',
+                {
+                  onClick: () => setSort(sort && sort.index === index ? (sort.down ? null : { index, down: true }) : { index, down: false }),
+                  style: { ...cell, ...S.muted, fontWeight: 600, cursor: 'pointer', userSelect: 'none' },
+                  children: `${column}${sort && sort.index === index ? (sort.down ? ' ↓' : ' ↑') : ''}`
+                },
+                index
+              )
+            )
+          })
+        }),
+        jsx('tbody', {
+          children: ordered.slice(0, limit).map((row, index) => jsx('tr', { children: row.map((value, at) => jsx('td', { dir: 'auto', style: cell, children: value }, at)) }, index))
+        })
+      ]
+    })
+  })
+}
+
+function Facts({ facts }) {
+  return jsx('div', {
+    style: { display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: 14, rowGap: 3, ...S.mono },
+    children: facts.flatMap(([name, value], index) => [
+      jsx('span', { style: S.muted, children: name }, `n${index}`),
+      jsx('span', { dir: 'auto', style: { overflowWrap: 'anywhere' }, children: value }, `v${index}`)
+    ])
+  })
+}
+
+const KIND_LABEL = { places: 'place', products: 'product', posts: 'post', cards: 'result', table: 'row', media: 'file' }
+
+/** A finished run's results. `brief` is the short form the quote card shows before "Show all". */
+function ResultView({ runId, brief = false, bare = false }) {
+  const [state, setState] = useState({ result: null, error: null, loaded: false })
+  const [all, setAll] = useState(!brief)
+  const [asTable, setAsTable] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    let timer = null
+    const started = Date.now()
+
+    const load = () =>
+      rest(`/runs/${runId}/result`)
+        .then(data => {
+          if (!live) {
+            return
+          }
+
+          setState({ result: data.result, error: data.error, loaded: true })
+
+          if (data.result && isActive(data.result) && Date.now() - started < 15 * 60000) {
+            timer = window.setTimeout(load, 2500)
+          }
+        })
+        .catch(error => live && setState({ result: null, error: { message: error?.message || 'Could not load the results.' }, loaded: true }))
+
+    void load()
+
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [runId])
+
+  const { result, error, loaded } = state
+  const frame = children => (bare ? jsx('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 }, children }) : jsx('div', { style: { ...S.card, ...S.pad, maxWidth: 720, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 }, children }))
+
+  if (!result) {
+    return frame(
+      jsxs('div', {
+        style: { ...S.row, ...S.muted, fontSize: 12 },
+        children: loaded ? [error?.message || 'These results are not available.'] : [jsx(GlyphSpinner, {}), 'Loading the results…']
+      })
+    )
+  }
+
+  const view = result.view
+  const count = view?.kind === 'media' ? view.media.length : view?.items?.length ?? 0
+  const limit = all ? 40 : view?.kind === 'products' || view?.kind === 'media' ? 4 : 5
+  const noun = KIND_LABEL[view?.kind] || 'result'
+  const tabular = view && view.kind !== 'table' && view.kind !== 'media' && view.kind !== 'facts' && view.columns?.length > 0
+
+  const header = jsxs('div', {
+    style: S.between,
+    children: [
+      jsxs('span', {
+        style: { ...S.row, gap: 8, minWidth: 0 },
+        children: [
+          bare ? null : jsx(Monogram, { name: result.providerName, size: 22 }),
+          jsx('span', {
+            style: { fontWeight: 600, fontSize: 13, ...S.clip },
+            children: !view ? statusLabel(result.status) : view.kind === 'facts' ? 'Result' : `${view.total || count} ${noun}${(view.total || count) === 1 ? '' : 's'}`
+          }),
+          bare ? null : jsx('span', { style: { ...S.mono, ...S.muted, fontSize: 11, ...S.clip }, children: result.endpoint })
+        ]
+      }),
+      jsxs('span', {
+        style: { ...S.row, gap: 8 },
+        children: [
+          tabular ? jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setAsTable(!asTable), children: asTable ? 'Cards' : 'Table' }) : null,
+          typeof result.cost?.value === 'number' && !bare
+            ? jsx('span', { style: { ...S.muted, ...S.num, fontSize: 11, whiteSpace: 'nowrap' }, children: result.cost.value === 0 ? 'Not charged' : `Charged ${money(result.cost.value)}` })
+            : null
+        ]
+      })
+    ]
+  })
+
+  let body
+
+  if (!view) {
+    body = jsx('div', { style: { ...S.muted, fontSize: 12 }, children: isActive(result) ? 'Still running…' : `This run ended as ${statusLabel(result.status).toLowerCase()}, so there are no results.` })
+  } else if (asTable || view.kind === 'table') {
+    body = jsx(Table, { columns: view.columns, rows: view.rows, limit })
+  } else if (view.kind === 'places') {
+    body = jsx(Places, { items: view.items, limit })
+  } else if (view.kind === 'products') {
+    body = jsx(Products, { items: view.items, limit })
+  } else if (view.kind === 'media') {
+    body = jsx(Media, { media: view.media, limit })
+  } else if (view.kind === 'posts') {
+    body = jsx(Posts, { items: view.items, limit })
+  } else if (view.kind === 'cards') {
+    body = jsx(Cards, { items: view.items, limit })
+  } else {
+    body = view.facts?.length ? jsx(Facts, { facts: view.facts }) : jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'The run finished and returned nothing to show.' })
+  }
+
+  return frame([
+    jsx('div', { children: header }, 'head'),
+    jsx('div', { style: { minWidth: 0 }, children: body }, 'body'),
+    view && count > limit
+      ? jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setAll(true), children: `Show all ${count}` }) }, 'more')
+      : view?.truncated && all
+        ? jsx('div', { style: { ...S.muted, fontSize: 11 }, children: `Showing the first ${count} of ${view.total}.` }, 'more')
+        : null
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// Allowance: "do not ask me under this much, in this chat"
+// ---------------------------------------------------------------------------
+
+const ALLOWANCE_CHOICES = [0.01, 0.05, 0.25]
+
+function Meter({ value, max, color = 'var(--ui-accent)', width = 64 }) {
+  const share = max > 0 ? Math.max(0, Math.min(1, value / max)) : 0
+
+  return jsx('span', {
+    'aria-hidden': true,
+    style: { display: 'inline-block', width, height: 5, borderRadius: 999, background: tint(color, 18), overflow: 'hidden', flex: 'none' },
+    children: jsx('span', { style: { display: 'block', height: '100%', width: `${share * 100}%`, background: color, borderRadius: 999, transition: 'width 400ms ease' } })
+  })
+}
+
+/** Under an open quote: let this chat spend a small amount without asking each time. */
+function AllowanceRow({ quote, onChange }) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const allowance = quote.allowance
+
+  const set = async limit => {
+    setBusy(true)
+
+    try {
+      const data = await rest(`/quotes/${quote.id}/allowance`, { method: 'POST', body: { limit } })
+
+      if (data.error) {
+        host.notify({ kind: 'warning', message: data.error.message })
+      } else {
+        onChange(data.allowance)
+        void refresh()
+      }
+    } catch (error) {
+      host.notify({ kind: 'error', message: error?.message || 'Could not change the allowance.' })
+    }
+
+    setBusy(false)
+    setOpen(false)
+  }
+
+  if (allowance) {
+    return jsxs('div', {
+      style: { ...S.row, gap: 8, fontSize: 11, ...S.muted, ...S.num, flexWrap: 'wrap' },
+      children: [
+        jsx(Meter, { value: allowance.remaining, max: allowance.limit }),
+        jsx('span', { children: `${money(allowance.remaining)} of ${money(allowance.limit)} left to spend in this chat without asking` }),
+        jsx(Button, { size: 'xs', variant: 'text', disabled: busy, onClick: () => set(0), children: 'Remove' })
+      ]
+    })
+  }
+
+  if (!open) {
+    return jsx('div', {
+      children: jsx(Button, { size: 'xs', variant: 'text', onClick: () => setOpen(true), children: 'Stop asking for small runs in this chat…' })
+    })
+  }
+
+  return jsxs('div', {
+    style: { ...S.row, gap: 6, fontSize: 11, ...S.muted, flexWrap: 'wrap' },
+    children: [
+      jsx('span', { children: 'Let this chat spend up to' }),
+      ...ALLOWANCE_CHOICES.map(limit => jsx(Button, { size: 'xs', variant: 'chip', disabled: busy, onClick: () => set(limit), children: money(limit) }, limit)),
+      jsx('span', { children: 'without asking, for a day.' }),
+      jsx(Button, { size: 'xs', variant: 'text', onClick: () => setOpen(false), children: 'Cancel' })
+    ]
+  })
+}
+
+/** Below the composer, only in a chat that has an allowance: what is left of it. */
+function ComposerAllowance() {
+  const overview = useValue($overview)
+  const stored = useValue(host.state.focusedStoredSessionId)
+  const live = useValue(host.state.focusedSessionId)
+  const allowances = overview?.allowances || {}
+  const session = allowances[stored] ? stored : allowances[live] ? live : null
+
+  if (!session) {
+    return null
+  }
+
+  const allowance = allowances[session]
+  const low = allowance.remaining < allowance.limit * 0.2
+
+  const clear = async () => {
+    try {
+      await rest('/allowance/clear', { method: 'POST', body: { session } })
+    } catch {
+      // The next refresh shows what is true.
+    }
+
+    void refresh()
+  }
+
+  return jsxs('div', {
+    style: { display: 'inline-flex', alignItems: 'center', gap: 8, padding: '3px 4px', fontSize: 11, color: 'var(--ui-text-tertiary)', fontVariantNumeric: 'tabular-nums' },
+    children: [
+      jsx(Coin, { size: 11 }),
+      jsx(Meter, { value: allowance.remaining, max: allowance.limit, color: low ? 'var(--ui-yellow)' : 'var(--ui-accent)' }),
+      jsx('span', { children: `Monid may spend ${money(allowance.remaining)} more here without asking` }),
+      jsx(Button, { size: 'xs', variant: 'text', onClick: clear, children: 'Stop' })
+    ]
+  })
+}
+
+/** In the sidebar, on a chat that has spent through Monid. */
+function SessionSpend({ sessionId }) {
+  const overview = useValue($overview)
+  const amount = overview?.sessions?.[sessionId]
+
+  if (typeof amount !== 'number' || amount <= 0) {
+    return null
+  }
+
+  return jsx(Tip, {
+    label: `Monid: ${money(amount)} spent in this chat`,
+    children: jsx('span', {
+      style: { fontSize: '0.625rem', fontVariantNumeric: 'tabular-nums', color: 'var(--ui-text-tertiary)', whiteSpace: 'nowrap', padding: '0 2px' },
+      children: money(amount)
+    })
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Pinned tools: a filled-in form, kept under a name
+// ---------------------------------------------------------------------------
+
+const $pins = atom([])
+
+let storage = null
+
+function savePins(pins) {
+  $pins.set(pins)
+
+  try {
+    storage?.set?.('pins', pins)
+  } catch {
+    // Pins still hold for this session.
+  }
+}
+
+function PinControl({ tool, input }) {
+  const pins = useValue($pins)
+  const [naming, setNaming] = useState(false)
+  const [name, setName] = useState('')
+
+  const save = () => {
+    const label = name.trim().slice(0, 60)
+
+    if (!label) {
+      return
+    }
+
+    savePins([{ id: `${Date.now().toString(36)}`, name: label, provider: tool.provider, providerName: tool.providerName, endpoint: tool.endpoint, input }, ...pins].slice(0, 24))
+    setNaming(false)
+    setName('')
+    host.notify({ kind: 'info', message: `Pinned "${label}" to the Monid page.` })
+  }
+
+  if (!naming) {
+    return jsx('div', { children: jsx(Button, { size: 'xs', variant: 'text', onClick: () => setNaming(true), children: 'Pin this with its input…' }) })
+  }
+
+  return jsxs('div', {
+    style: { ...S.row, gap: 6 },
+    children: [
+      jsx(Input, {
+        style: control,
+        autoFocus: true,
+        value: name,
+        placeholder: 'Name it, e.g. Pizza near me',
+        onChange: event => setName(event.target.value),
+        onKeyDown: event => {
+          if (event.key === 'Enter') {
+            save()
+          }
+        }
+      }),
+      jsx(Button, { size: 'xs', variant: 'secondary', disabled: !name.trim(), onClick: save, children: 'Pin' }),
+      jsx(Button, { size: 'xs', variant: 'text', onClick: () => setNaming(false), children: 'Cancel' })
+    ]
+  })
+}
+
+function PinCard({ pin, onOpen }) {
+  const summary = Object.values(pin.input || {})
+    .flatMap(part => Object.values(part || {}))
+    .filter(value => typeof value === 'string' || typeof value === 'number')
+    .slice(0, 3)
+    .join(' · ')
+
+  return jsxs('div', {
+    role: 'button',
+    tabIndex: 0,
+    onClick: onOpen,
+    onKeyDown: event => {
+      if (event.key === 'Enter') {
+        onOpen()
+      }
+    },
+    style: { ...S.card, maxWidth: 'none', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6, padding: '12px 14px', cursor: 'pointer' },
+    children: [
+      jsxs('div', {
+        style: S.between,
+        children: [
+          jsxs('span', {
+            style: { ...S.row, gap: 9 },
+            children: [jsx(Monogram, { name: pin.providerName || pin.provider, size: 26 }), jsx('span', { dir: 'auto', style: { fontWeight: 600, ...S.clip }, children: pin.name })]
+          }),
+          jsx(Button, {
+            size: 'xs',
+            variant: 'text',
+            'aria-label': `Unpin ${pin.name}`,
+            onClick: event => {
+              event.stopPropagation()
+              savePins($pins.get().filter(other => other.id !== pin.id))
+            },
+            children: 'Unpin'
+          })
+        ]
+      }),
+      jsx('span', { style: { ...S.mono, ...S.soft, ...S.clip, fontSize: 11 }, children: `${pin.providerName || pin.provider} ${pin.endpoint}` }),
+      summary ? jsx('span', { dir: 'auto', style: { ...S.muted, fontSize: 11, ...S.clip }, children: summary }) : null
+    ]
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Spend: what the workspace's recent runs cost, by day and by provider
+// ---------------------------------------------------------------------------
+
+const $spendSummary = atom(null)
+
+function loadSpend() {
+  return rest('/spend')
+    .then(data => data.spend && $spendSummary.set(data.spend))
+    .catch(() => {})
+}
+
+function SpendStrip() {
+  const spend = useValue($spendSummary)
+  const [hover, setHover] = useState(null)
+
+  useEffect(() => {
+    void loadSpend()
+  }, [])
+
+  if (!spend || !spend.runs) {
+    return null
+  }
+
+  const top = Math.max(...spend.days.map(day => day.amount), 1e-9)
+  const most = Math.max(...spend.providers.map(provider => provider.amount), 1e-9)
+  const shown = hover != null ? spend.days[hover] : null
+  const dayLabel = date => new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+  return jsxs('section', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 },
+    children: [
+      jsx('div', { style: S.eyebrow, children: 'Spend' }),
+      jsxs('div', {
+        style: { ...S.card, maxWidth: 'none', display: 'flex', flexWrap: 'wrap', gap: 24, padding: '14px 16px', alignItems: 'stretch' },
+        children: [
+          jsxs('div', {
+            style: { flex: '0 0 auto', display: 'grid', gap: 2, alignContent: 'start', minWidth: 120 },
+            children: [
+              jsx('div', { style: { ...S.big, fontSize: 22 }, children: money(shown ? shown.amount : spend.total) }),
+              jsx('div', {
+                style: { ...S.muted, fontSize: 11, ...S.num },
+                children: shown ? `${dayLabel(shown.date)} · ${shown.runs} run${shown.runs === 1 ? '' : 's'}` : `across your last ${spend.runs} run${spend.runs === 1 ? '' : 's'}`
+              })
+            ]
+          }),
+          jsxs('div', {
+            style: { flex: '1 1 220px', minWidth: 180, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4 },
+            children: [
+              jsx('div', {
+                style: { display: 'flex', alignItems: 'flex-end', gap: 3, height: 56 },
+                onMouseLeave: () => setHover(null),
+                children: spend.days.map((day, index) =>
+                  jsx(
+                    'div',
+                    {
+                      onMouseEnter: () => setHover(index),
+                      style: { flex: 1, height: '100%', display: 'flex', alignItems: 'flex-end' },
+                      children: jsx('div', {
+                        style: {
+                          width: '100%',
+                          height: `${day.amount > 0 ? Math.max(6, (day.amount / top) * 100) : 3}%`,
+                          borderRadius: 3,
+                          background: day.amount > 0 ? (hover === index ? 'var(--ui-accent)' : tint('var(--ui-accent)', 55)) : tint('var(--ui-text-tertiary)', 22)
+                        }
+                      })
+                    },
+                    day.date
+                  )
+                )
+              }),
+              jsxs('div', {
+                style: { ...S.between, ...S.muted, fontSize: 10 },
+                children: [jsx('span', { children: dayLabel(spend.days[0].date) }), jsx('span', { children: 'Today' })]
+              })
+            ]
+          }),
+          jsx('div', {
+            style: { flex: '1 1 220px', minWidth: 180, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5, alignContent: 'start' },
+            children: spend.providers.slice(0, 5).map(provider =>
+              jsxs(
+                'div',
+                {
+                  style: { display: 'grid', gridTemplateColumns: 'minmax(0, 96px) minmax(0, 1fr) auto', gap: 8, alignItems: 'center', fontSize: 11 },
+                  children: [
+                    jsx('span', { style: { ...S.soft, ...S.clip }, children: provider.name }),
+                    jsx('span', {
+                      style: { height: 5, borderRadius: 999, background: tint(hueFor(provider.name), 18), overflow: 'hidden' },
+                      children: jsx('span', { style: { display: 'block', height: '100%', width: `${Math.max(2, (provider.amount / most) * 100)}%`, background: hueFor(provider.name), borderRadius: 999 } })
+                    }),
+                    jsx('span', { style: { ...S.num, ...S.muted }, children: money(provider.amount) })
+                  ]
+                },
+                provider.name
+              )
+            )
+          })
+        ]
+      })
+    ]
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Compare: two or three tools for the same job, side by side
+// ---------------------------------------------------------------------------
+
+const toolKey = tool => `${tool.provider}${tool.endpoint}`
+
+/** The number to rank a tool's price by: what one call or one result is listed at. */
+function listedPrice(tool) {
+  const estimate = tool.estimate || {}
+
+  if (typeof estimate.min === 'number' && estimate.min > 0) {
+    return estimate.min
+  }
+
+  return typeof tool.price?.amount?.value === 'number' ? tool.price.amount.value : null
+}
+
+function CompareView({ tools, onBack, onOpen }) {
+  const prices = tools.map(listedPrice)
+  const sameUnit = new Set(tools.map(tool => (tool.price?.type === 'PER_RESULT' ? 'result' : 'call'))).size === 1
+  const cheapest = sameUnit && prices.every(price => price != null) ? prices.indexOf(Math.min(...prices)) : -1
+  const times = tools.map(tool => tool.metrics?.runTimeMs?.p50 ?? null)
+  const fastest = times.every(time => time != null) ? times.indexOf(Math.min(...times)) : -1
+  const tails = tools.map(tool => tool.metrics?.runTimeMs?.p95 ?? null)
+  const steadiest = tails.every(time => time != null) ? tails.indexOf(Math.min(...tails)) : -1
+  const longest = Math.max(...tails.filter(time => time != null), 1)
+
+  const badge = (text, color) => jsx('span', { style: { fontSize: 10, fontWeight: 650, padding: '1px 7px', borderRadius: 999, color, background: tint(color, 16), whiteSpace: 'nowrap' }, children: text })
+  const row = (label, cells) =>
+    jsxs(
+      'div',
+      {
+        style: { display: 'grid', gridTemplateColumns: `110px repeat(${tools.length}, minmax(0, 1fr))`, gap: 14, padding: '10px 0', borderTop: line, alignItems: 'start' },
+        children: [jsx('span', { style: { ...S.eyebrow, paddingTop: 2 }, children: label }), ...cells]
+      },
+      label
+    )
+
+  return jsxs('div', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 },
+    children: [
+      jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: onBack, children: '← Results' }) }),
+      jsxs('div', {
+        style: { display: 'grid', gridTemplateColumns: `110px repeat(${tools.length}, minmax(0, 1fr))`, gap: 14, alignItems: 'end' },
+        children: [
+          jsx('span', {}),
+          ...tools.map((tool, index) =>
+            jsxs(
+              'div',
+              {
+                style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 6 },
+                children: [
+                  jsxs('span', {
+                    style: { ...S.row, gap: 8 },
+                    children: [jsx(Monogram, { name: tool.providerName || tool.provider, size: 28 }), jsx('span', { style: { fontWeight: 650, fontSize: 15, ...S.clip }, children: tool.providerName || tool.provider })]
+                  }),
+                  jsx('span', { style: { ...S.mono, ...S.soft, fontSize: 11, overflowWrap: 'anywhere' }, children: tool.endpoint }),
+                  jsxs('span', {
+                    style: { ...S.row, gap: 5, flexWrap: 'wrap', minHeight: 18 },
+                    children: [
+                      index === cheapest ? badge('Lowest listed price', 'var(--ui-green)') : null,
+                      index === fastest ? badge('Fastest', 'var(--ui-accent)') : null,
+                      index === steadiest && steadiest !== fastest ? badge('Steadiest', 'var(--ui-yellow)') : null
+                    ]
+                  })
+                ]
+              },
+              toolKey(tool)
+            )
+          )
+        ]
+      }),
+      jsxs('div', {
+        children: [
+          row(
+            'Price',
+            tools.map((tool, index) =>
+              jsxs(
+                'div',
+                {
+                  style: { display: 'grid', gap: 2 },
+                  children: [
+                    jsx('span', { style: { fontSize: 18, fontWeight: 650, ...S.num, color: index === cheapest ? 'var(--ui-green)' : 'var(--ui-text-primary)' }, children: shortPrice(tool) }),
+                    jsx('span', { style: { ...S.muted, fontSize: 11 }, children: tool.estimate?.basis || '' })
+                  ]
+                },
+                toolKey(tool)
+              )
+            )
+          ),
+          row(
+            'Speed',
+            tools.map((tool, index) => {
+              const p50 = tool.metrics?.runTimeMs?.p50
+              const p95 = tool.metrics?.runTimeMs?.p95
+
+              if (typeof p50 !== 'number') {
+                return jsx('span', { style: { ...S.muted, fontSize: 12 }, children: 'No timing history' }, toolKey(tool))
+              }
+
+              return jsxs(
+                'div',
+                {
+                  style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5 },
+                  children: [
+                    jsx('span', { style: { fontSize: 18, fontWeight: 650, ...S.num }, children: seconds(p50) }),
+                    jsxs('div', {
+                      style: { position: 'relative', height: 5, borderRadius: 999, background: tint('var(--ui-text-tertiary)', 16) },
+                      children: [
+                        jsx('span', { style: { position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(p95 / longest) * 100}%`, borderRadius: 999, background: tint('var(--ui-accent)', 30) } }),
+                        jsx('span', { style: { position: 'absolute', left: 0, top: 0, bottom: 0, width: `${(p50 / longest) * 100}%`, borderRadius: 999, background: index === fastest ? 'var(--ui-accent)' : tint('var(--ui-accent)', 65) } })
+                      ]
+                    }),
+                    jsx('span', { style: { ...S.muted, fontSize: 11, ...S.num }, children: `typical · slow runs take ${seconds(p95)}` })
+                  ]
+                },
+                toolKey(tool)
+              )
+            })
+          ),
+          row(
+            'Health',
+            tools.map(tool =>
+              jsxs(
+                'span',
+                {
+                  style: { ...S.row, gap: 6, fontSize: 13 },
+                  children: [jsx(Dot, { color: HEALTH[tool.metrics?.status] || 'var(--ui-text-tertiary)' }), tool.metrics?.status || 'unknown']
+                },
+                toolKey(tool)
+              )
+            )
+          ),
+          row(
+            'What it does',
+            tools.map(tool => jsx('span', { style: { ...S.soft, fontSize: 12 }, children: tool.description }, toolKey(tool)))
+          ),
+          row(
+            '',
+            tools.map(tool => jsx('div', { children: jsx(Button, { size: 'sm', variant: 'secondary', onClick: () => onOpen(tool), children: 'Use this one' }) }, toolKey(tool)))
+          )
+        ]
+      }),
+      sameUnit ? null : jsx('div', { style: { ...S.muted, fontSize: 11 }, children: 'These tools charge in different units (per call and per result), so their prices are not ranked against each other.' })
+    ]
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Catalog page
 // ---------------------------------------------------------------------------
 
@@ -1121,7 +2086,14 @@ const PARTS = [
 ]
 
 // What the page was showing, kept while the plugin is loaded so coming back does not start over.
-const $catalog = atom({ query: '', results: null, error: null, loading: false, open: null })
+const CATALOG_START = { query: '', results: null, error: null, loading: false, open: null, compare: [], comparing: false, result: null }
+const $catalog = atom(CATALOG_START)
+
+/** Show one run's results on the page, from anywhere. */
+function openResult(runId) {
+  $catalog.set({ ...$catalog.get(), result: runId })
+  host.navigate(PAGE)
+}
 
 // The tools this workspace has already run, for the page's starting view.
 const $recent = atom(null)
@@ -1185,12 +2157,12 @@ async function search(query) {
   const seq = ++searchSeq
 
   if (!text) {
-    $catalog.set({ ...$catalog.get(), query, results: null, error: null, loading: false })
+    $catalog.set({ ...$catalog.get(), query, results: null, error: null, loading: false, compare: [], comparing: false })
 
     return
   }
 
-  $catalog.set({ ...$catalog.get(), query, loading: true, error: null })
+  $catalog.set({ ...$catalog.get(), query, loading: true, error: null, compare: [], comparing: false })
 
   let next
 
@@ -1365,13 +2337,13 @@ function Field({ field, value, onChange }) {
       ]
     })
   } else if (type === 'integer' || type === 'number') {
-    input = jsx(Input, { type: 'number', value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
+    input = jsx(Input, { style: control, type: 'number', value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
   } else if (type === 'array' && (spec.items?.type ?? 'string') === 'string') {
-    input = jsx(Input, { value: value ?? '', placeholder: placeholder || 'One value, or several separated by commas', onChange: event => onChange(event.target.value) })
+    input = jsx(Input, { style: control, value: value ?? '', placeholder: placeholder || 'One value, or several separated by commas', onChange: event => onChange(event.target.value) })
   } else if (type === 'string') {
-    input = jsx(Input, { value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
+    input = jsx(Input, { style: control, value: value ?? '', placeholder, onChange: event => onChange(event.target.value) })
   } else {
-    input = jsx(Textarea, { rows: 2, value: value ?? '', placeholder: placeholder || 'JSON', onChange: event => onChange(event.target.value) })
+    input = jsx(Textarea, { style: control, rows: 2, value: value ?? '', placeholder: placeholder || 'JSON', onChange: event => onChange(event.target.value) })
   }
 
   return jsxs('label', {
@@ -1406,7 +2378,7 @@ function ToolDetail({ pick, onBack }) {
     setValues(pick.input ? valuesFrom(pick.input) : {})
     setMore(Boolean(pick.input))
     setEstimate(null)
-    rest('/inspect', { method: 'POST', body: { provider: pick.provider, endpoint: pick.endpoint } })
+    rest('/inspect', { method: 'POST', body: { provider: pick.provider, endpoint: pick.endpoint, input: pick.input || {} } })
       .then(data => live && setState({ tool: data.tool, error: data.error }))
       .catch(error => live && setState({ tool: null, error: { message: error?.message || 'Could not load this tool.' } }))
 
@@ -1518,7 +2490,7 @@ function ToolDetail({ pick, onBack }) {
                 style: { ...S.card, ...S.pad, display: 'grid', gap: 8, maxWidth: 'none' },
                 children: [
                   jsx('div', { style: S.eyebrow, children: 'Estimate' }),
-                  jsx('div', { style: S.big, children: priceLabel(estimate || tool.estimate) }),
+                  jsx('div', { style: S.big, children: estimate || tool.estimate ? priceLabel(estimate || tool.estimate) : '…' }),
                   jsx('div', { style: { ...S.soft, fontSize: 12 }, children: (estimate || tool.estimate)?.basis }),
                   tool.metrics?.runTimeMs
                     ? jsx('div', { style: { ...S.muted, fontSize: 11, ...S.num }, children: `typical ${seconds(tool.metrics.runTimeMs.p50)} · tail ${seconds(tool.metrics.runTimeMs.p95)}` })
@@ -1535,7 +2507,8 @@ function ToolDetail({ pick, onBack }) {
                       : built.missing.length
                         ? `Needs: ${built.missing.join(', ')}`
                         : 'Opens a new chat with the request ready. Nothing runs until you confirm the quote there.'
-                  })
+                  }),
+                  Object.keys(built.input).length && !built.bad.length ? jsx(PinControl, { tool, input: built.input }) : null
                 ]
               }),
               variants.length
@@ -1591,14 +2564,21 @@ function ToolDetail({ pick, onBack }) {
   })
 }
 
-function ToolCard({ tool, onOpen }) {
+function ToolCard({ tool, onOpen, picked, onToggle, canPick }) {
   const health = tool.metrics?.status
 
-  return jsxs('button', {
-    type: 'button',
+  return jsxs('div', {
+    role: 'button',
+    tabIndex: 0,
     onClick: onOpen,
+    onKeyDown: event => {
+      if (event.key === 'Enter') {
+        onOpen()
+      }
+    },
     style: {
       ...S.card,
+      borderColor: picked ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)',
       maxWidth: 'none',
       display: 'grid',
       gap: 8,
@@ -1634,6 +2614,18 @@ function ToolCard({ tool, onOpen }) {
           jsx('span', { style: { fontWeight: 600 }, children: shortPrice(tool) }),
           jsx('span', { style: { ...S.muted, fontSize: 11 }, children: tool.metrics?.runTimeMs ? `typical ${seconds(tool.metrics.runTimeMs.p50)}` : '' })
         ]
+      }),
+      jsx('div', {
+        children: jsx(Button, {
+          size: 'xs',
+          variant: picked ? 'secondary' : 'text',
+          disabled: !picked && !canPick,
+          onClick: event => {
+            event.stopPropagation()
+            onToggle()
+          },
+          children: picked ? '✓ Comparing' : 'Compare'
+        })
       })
     ]
   })
@@ -1724,6 +2716,7 @@ function CategoryTile({ name, hint, index, onPick }) {
 
 function StartView({ onSearch, onOpen }) {
   const recent = useValue($recent)
+  const pins = useValue($pins)
 
   useEffect(() => {
     void loadRecent()
@@ -1732,6 +2725,21 @@ function StartView({ onSearch, onOpen }) {
   return jsxs('div', {
     style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 22 },
     children: [
+      pins.length
+        ? jsxs('section', {
+            style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 },
+            children: [
+              jsx('div', { style: S.eyebrow, children: 'Pinned' }),
+              jsx('div', {
+                style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 },
+                children: pins.map(pin =>
+                  jsx(PinCard, { pin, onOpen: () => onOpen({ provider: pin.provider, providerName: pin.providerName, endpoint: pin.endpoint, input: pin.input }) }, pin.id)
+                )
+              })
+            ]
+          })
+        : null,
+      jsx(SpendStrip, {}),
       recent && recent.length
         ? jsxs('section', {
             style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 },
@@ -1779,8 +2787,16 @@ function CatalogPage() {
     return () => window.clearTimeout(timer)
   }, [text, catalog.query])
 
-  const open = pick => $catalog.set({ ...$catalog.get(), open: pick })
+  const open = pick => $catalog.set({ ...$catalog.get(), open: pick, comparing: false })
   const results = catalog.results
+  const compare = catalog.compare || []
+  const compared = (results || []).filter(tool => compare.includes(toolKey(tool)))
+  const toggle = tool => {
+    const key = toolKey(tool)
+    const next = compare.includes(key) ? compare.filter(other => other !== key) : [...compare, key].slice(0, 3)
+
+    $catalog.set({ ...$catalog.get(), compare: next })
+  }
   const setup = overview?.error && !overview.wallet ? overview.error : null
 
   return jsx('div', {
@@ -1809,8 +2825,22 @@ function CatalogPage() {
         }),
         setup
           ? jsx('div', { style: { ...S.card, maxWidth: 'none' }, children: jsx(Setup, { error: setup }) })
-          : catalog.open
+          : catalog.result
+            ? jsxs('div', {
+                style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12 },
+                children: [
+                  jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => $catalog.set({ ...$catalog.get(), result: null }), children: '← Back' }) }),
+                  jsx(ResultView, { runId: catalog.result }, catalog.result)
+                ]
+              })
+            : catalog.open
             ? jsx(ToolDetail, { pick: catalog.open, onBack: () => open(null) })
+            : catalog.comparing && compared.length >= 2
+            ? jsx(CompareView, {
+                tools: compared,
+                onBack: () => $catalog.set({ ...$catalog.get(), comparing: false }),
+                onOpen: tool => open({ provider: tool.provider, providerName: tool.providerName, endpoint: tool.endpoint })
+              })
             : jsxs('div', {
                 style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 },
                 children: [
@@ -1845,12 +2875,47 @@ function CatalogPage() {
                           })
                       : results.length === 0
                         ? jsx('div', { style: { ...S.muted, fontSize: 12 }, children: catalog.loading ? 'Searching…' : `Nothing matched "${catalog.query.trim()}". Try fewer words.` })
-                        : jsx('div', {
-                            style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, opacity: catalog.loading ? 0.6 : 1 },
-                            children: results.map(tool =>
-                              jsx(ToolCard, { tool, onOpen: () => open({ provider: tool.provider, providerName: tool.providerName, endpoint: tool.endpoint }) }, `${tool.provider}${tool.endpoint}`)
+                        : [
+                            compare.length
+                              ? jsxs(
+                                  'div',
+                                  {
+                                    style: { ...S.row, gap: 10, fontSize: 12, ...S.soft },
+                                    children: [
+                                      jsx(Button, {
+                                        size: 'sm',
+                                        disabled: compared.length < 2,
+                                        onClick: () => $catalog.set({ ...$catalog.get(), comparing: true }),
+                                        children: `Compare ${compared.length}`
+                                      }),
+                                      jsx('span', { children: compared.length < 2 ? 'Pick one more to compare.' : 'Up to three at a time.' }),
+                                      jsx(Button, { size: 'xs', variant: 'text', onClick: () => $catalog.set({ ...$catalog.get(), compare: [] }), children: 'Clear' })
+                                    ]
+                                  },
+                                  'bar'
+                                )
+                              : null,
+                            jsx(
+                              'div',
+                              {
+                                style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 12, opacity: catalog.loading ? 0.6 : 1 },
+                                children: results.map(tool =>
+                                  jsx(
+                                    ToolCard,
+                                    {
+                                      tool,
+                                      picked: compare.includes(toolKey(tool)),
+                                      canPick: compare.length < 3,
+                                      onToggle: () => toggle(tool),
+                                      onOpen: () => open({ provider: tool.provider, providerName: tool.providerName, endpoint: tool.endpoint })
+                                    },
+                                    toolKey(tool)
+                                  )
+                                )
+                              },
+                              'grid'
                             )
-                          })
+                          ]
                 ]
               })
       ]
@@ -1869,6 +2934,15 @@ export default {
     rest = (path, options) => ctx.rest(path, options)
     os = ctx.os ?? null
     pet = ctx.pet ?? null
+    storage = ctx.storage ?? null
+
+    try {
+      const saved = storage?.get?.('pins', [])
+
+      $pins.set(Array.isArray(saved) ? saved.filter(pin => pin && pin.id && pin.provider && pin.endpoint) : [])
+    } catch {
+      $pins.set([])
+    }
     lastLoad = 0
     watchUntil = 0
     seenStatus = new Map()
@@ -1879,7 +2953,10 @@ export default {
       pet = null
       $overview.set(null)
       $spend.set(null)
-      $catalog.set({ query: '', results: null, error: null, loading: false, open: null })
+      $catalog.set(CATALOG_START)
+      $pins.set([])
+      $spendSummary.set(null)
+      storage = null
       $recent.set(null)
     })
 
@@ -1913,6 +2990,28 @@ export default {
               : null
           }
         }
+      },
+      {
+        id: 'result',
+        area: TRANSCRIPT_DIRECTIVE_AREA,
+        data: {
+          name: 'monid-result',
+          render: ({ attrs }) => {
+            const run = String((attrs && attrs.run) || '')
+
+            return RUN_ID.test(run) ? jsx('div', { style: { margin: '6px 0' }, children: jsx(ResultView, { runId: run }) }) : null
+          }
+        }
+      },
+      {
+        id: 'allowance',
+        area: COMPOSER_AREAS.underside,
+        render: () => jsx(ComposerAllowance, {})
+      },
+      {
+        id: 'session-spend',
+        area: SESSION_ROW_AREAS.trailing,
+        data: { render: ({ sessionId }) => jsx(SessionSpend, { sessionId }) }
       },
       {
         id: 'runs',

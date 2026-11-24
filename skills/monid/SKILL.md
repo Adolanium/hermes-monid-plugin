@@ -267,6 +267,16 @@ never runs anything.
    it.
 4. Run exactly the input you quoted. If the input changes, make a new quote and ask again.
 
+**A chat can carry an allowance.** The user can let a chat spend a small amount without being
+asked each time. When that covers a run, `monid_quote` returns `allowance.covers_this_run: true`:
+state the price in one line, show the directive, and run exactly the quoted input right away. Only
+`monid_quote` can tell you this. Never assume an allowance, and never ask the user to set one.
+
+**The card shows the results.** In Hermes Desktop the quote card draws the results once the run
+has finished (places on a map, products, posts, files, or a table). Do not retype them as a table;
+add a short takeaway. To show the results of an earlier run again, put
+`::monid-result{run="<run id>"}` alone on its own paragraph.
+
 **The run is checked.** The plugin blocks any call that would start a paid run (`monid run`, the
 `monid_run` tool) unless a quote for that provider and endpoint was confirmed. Write the provider
 and endpoint out in the command (`-p <provider> -e <endpoint>`), start one paid run per command,

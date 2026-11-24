@@ -8,6 +8,7 @@ buttons; everywhere else the agent states the same numbers in text. It never sta
 from __future__ import annotations
 
 import json
+import shlex
 
 from . import core
 
@@ -73,6 +74,24 @@ def monid_quote(args: dict, **_kw) -> str:
         pass  # no Desktop window is attached to this process
 
     est = quote["estimate"]
+    # The exact command for this quote, so the run does not depend on the skill being loaded.
+    command = ["monid", "run", "-p", quote["provider"], "-e", quote["endpoint"]]
+    for flag, part in (("-i", "body"), ("--query", "queryParams"), ("--path", "pathParams")):
+        if quote["input"].get(part):
+            command += [flag, json.dumps(quote["input"][part], ensure_ascii=False)]
+    command += ["-w", "120", "-o", f"monid-{quote['id']}.json"]
+    allowance = core.get_allowance(quote.get("sessionId"))
+    most = core.worst_case(quote)
+    covered = bool(allowance and most is not None and most <= allowance["remaining"] + 1e-9)
+    if covered:
+        step = ("The user gave this chat a spending allowance and it covers this run. Tell them the "
+                "endpoint, the input and this price in one line, put the directive alone on its own "
+                "paragraph, then run exactly this input right away. Do not wait for a yes.")
+    else:
+        step = ("Tell the person the endpoint, the input and this price in one or two lines, then put "
+                "the directive alone on its own paragraph. Do not run anything until they say yes in "
+                "their next message. The quote can be confirmed for 30 minutes. A run without a "
+                "confirmed quote is blocked.")
     return json.dumps({
         "ok": True,
         "quote_id": quote["id"],
@@ -83,10 +102,18 @@ def monid_quote(args: dict, **_kw) -> str:
         "balance": quote["balanceAtQuote"],
         "health": (quote.get("metrics") or {}).get("status"),
         "directive": f'::monid-quote{{id="{quote["id"]}"}}',
-        "next": "Tell the person the endpoint, the input and this price in one or two lines, then put "
-                "the directive alone on its own paragraph. Do not run anything until they say yes in "
-                "their next message. The quote can be confirmed for 30 minutes. A run without a "
-                "confirmed quote is blocked.",
+        "allowance": {"remaining": allowance["remaining"], "covers_this_run": covered,
+                      "remaining_after_this_run": max(0.0, allowance["remaining"] - most) if covered else allowance["remaining"]}
+        if allowance else None,
+        "run_command": shlex.join(command),
+        "run_note": "Once the run is confirmed, run run_command in the terminal exactly as written (CLI "
+                    "transport), or call monid_run with the same provider, endpoint and input (MCP "
+                    "transport). It writes the full output to the file after -o. Load the skill "
+                    "monid:monid if you need more than this.",
+        "next": step,
+        "after": "In Hermes Desktop the quote card shows the results itself once the run has finished, so "
+                 "do not retype them as a table. Give the user a short takeaway instead: what stands out, "
+                 "and what they might do next.",
     }, ensure_ascii=False)
 
 

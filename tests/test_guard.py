@@ -33,6 +33,7 @@ class Detection(unittest.TestCase):
     def test_paid_runs_are_seen_in_every_form(self):
         for command in (RUN, "NO_COLOR=1 " + RUN, "cd /tmp && " + RUN, "/opt/homebrew/bin/" + RUN,
                         "npx @monid-ai/cli@0.1.9 run -p apify -e /apidojo/tweet-scraper",
+                        "node /opt/homebrew/lib/node_modules/@monid-ai/cli/dist/index.js run -p apify -e /apidojo/tweet-scraper",
                         "monid run --provider apify --endpoint /apidojo/tweet-scraper"):
             run = self.found(*shell(command))
             self.assertIsNotNone(run, command)
@@ -57,6 +58,16 @@ class Detection(unittest.TestCase):
         self.assertIsNone(self.found("monid_quote", {"provider": "apify", "endpoint": "/x"}))
         self.assertIsNone(self.found("read_file", {"path": "/tmp/x"}))
         self.assertIsNone(self.found("terminal", None))
+
+    def test_only_tools_that_run_commands_are_read(self):
+        text = "monid run -p apify -e /apidojo/tweet-scraper quote q_791225555fcc"
+        for tool, args in (("tool_search", {"query": text}), ("web_search", {"query": text}),
+                           ("write_file", {"path": "notes.md", "content": text}),
+                           ("browser_exec", {"script": text}), ("delegate_task", {"prompt": text}),
+                           ("memory", {"content": text})):
+            self.assertIsNone(self.found(tool, args), tool)
+        for tool in ("terminal", "execute_code", "mcp__devbox__run_shell"):
+            self.assertIsNotNone(self.found(tool, {"command": text}), tool)
 
     def test_two_runs_in_one_command_are_counted(self):
         run = self.found(*shell(RUN + " ; monid run -p apify -e /other"))
@@ -114,6 +125,13 @@ class Decisions(unittest.TestCase):
         self.assertIn("up to $0.0038", result["message"])
         self.assertEqual(result["rule_key"], f"monid:run:{quote['id']}")
         self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN))), "block")
+
+    def test_a_search_that_mentions_the_run_does_not_spend_the_confirmation(self):
+        quote = self.quote("confirmed")
+        self.assertIsNone(guard.pre_tool_call("tool_search", {"query": RUN}))
+        self.assertIsNone(core.load_quote(quote["id"]).get("usedAt"))
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN)))
+        self.assertIsNotNone(core.load_quote(quote["id"]).get("usedAt"))
 
     def test_a_cancelled_quote_blocks(self):
         self.quote("dismissed")
@@ -176,6 +194,70 @@ class Decisions(unittest.TestCase):
         guard.post_tool_call(*shell(RUN), result=json.dumps({"output": "Run ID: 01M862K8505AQRTK9BJEB20Q8N", "exit_code": 1}))
         guard.post_tool_call(*shell(RUN), result=json.dumps({"output": "saved to out.json", "exit_code": 0}))
         self.assertIsNotNone(core.load_quote(quote["id"]).get("usedAt"))
+
+    def test_an_allowance_covers_a_quoted_run_that_fits(self):
+        quote = self.quote(session="chat-a")
+        core.set_allowance("chat-a", 0.05)
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN), session_id="chat-a"))
+        stored = core.load_quote(quote["id"])
+        self.assertEqual((stored["state"], stored["usedVia"]), ("confirmed", "allowance"))
+        left = core.get_allowance("chat-a")
+        self.assertAlmostEqual(left["remaining"], 0.05 - 0.0038)
+        self.assertEqual(left["runs"], 1)
+
+    def test_an_allowance_never_covers_a_run_without_a_quote(self):
+        core.set_allowance("chat-a", 0.05)
+        self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN), session_id="chat-a")), "block")
+
+    def test_an_allowance_does_not_cover_what_does_not_fit_or_has_no_ceiling(self):
+        self.quote(session="chat-a")
+        core.set_allowance("chat-a", 0.001)
+        self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN), session_id="chat-a")), "approve")
+        core.inspect = lambda provider, endpoint: {
+            "provider": provider, "providerName": "Apify", "endpoint": endpoint,
+            "price": {"type": "TIERED", "amount": {"value": 0.001, "currency": "USD"},
+                      "tiers": [{"label": "Page", "price": {"type": "PER_CALL", "amount": {"value": 0.001, "currency": "USD"}}}]}}
+        core.create_quote("apify", "/open/ended", {}, session_id="chat-b")
+        core.set_allowance("chat-b", 5)
+        result = guard.pre_tool_call(*shell("monid run -p apify -e /open/ended"), session_id="chat-b")
+        self.assertEqual(self.action(result), "approve")
+
+    def test_an_allowance_belongs_to_one_chat(self):
+        self.quote(session="chat-a")
+        core.set_allowance("chat-b", 0.05)
+        self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN), session_id="chat-a")), "approve")
+
+    def test_a_covered_run_that_never_started_gives_the_money_back(self):
+        quote = self.quote(session="chat-a")
+        core.set_allowance("chat-a", 0.05)
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN), session_id="chat-a"))
+        guard.post_tool_call(*shell(RUN), result=json.dumps({"output": "error: bad JSON", "exit_code": 1}))
+        self.assertAlmostEqual(core.get_allowance("chat-a")["remaining"], 0.05)
+        self.assertEqual(core.load_quote(quote["id"])["state"], "open")
+
+    def test_a_covered_run_is_settled_at_what_it_was_charged(self):
+        quote = self.quote(session="chat-a")
+        core.set_allowance("chat-a", 0.05)
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN), session_id="chat-a"))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 2)) + ".000Z"
+        finished = [{"runId": "01RUNCOVERED1", "provider": "apify", "endpoint": "/apidojo/tweet-scraper",
+                     "status": "COMPLETED", "createdAt": stamp, "cost": {"value": 0.0019, "currency": "USD"}}]
+        core.runs = lambda limit=20, max_age=2: finished
+        self.assertEqual(core.quote_view(quote["id"])["run"]["runId"], "01RUNCOVERED1")
+        core.settle_quotes(finished)
+        core.settle_quotes(finished)  # settling twice must not charge twice
+        self.assertAlmostEqual(core.get_allowance("chat-a")["remaining"], 0.05 - 0.0019)
+        self.assertEqual(core.spend_by_session(), {"chat-a": 0.0019})
+
+    def test_allowance_limits(self):
+        for bad in (-1, 6, True, "0.05", None):
+            with self.assertRaises(core.MonidError):
+                core.set_allowance("chat-a", bad)
+        with self.assertRaises(core.MonidError):
+            core.set_allowance("", 0.05)
+        core.set_allowance("chat-a", 0.05)
+        core.set_allowance("chat-a", 0)
+        self.assertIsNone(core.get_allowance("chat-a"))
 
     def test_an_approved_run_turns_the_card_into_a_confirmed_one(self):
         quote = self.quote()

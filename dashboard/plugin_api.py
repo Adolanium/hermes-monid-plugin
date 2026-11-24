@@ -45,7 +45,7 @@ def overview(limit: int = 20) -> dict:
     """Everything the status-bar chip and the runs pane draw, in one call."""
     core = _core()
     out = {"cli": {"installed": core.cli_path() is not None, "version": core.cli_version()},
-           "wallet": None, "runs": [], "error": None}
+           "wallet": None, "runs": [], "error": None, "sessions": {}, "allowances": {}}
     if not out["cli"]["installed"]:
         out["error"] = {"code": "CLI_MISSING", "message": "The monid CLI is not installed."}
         return out
@@ -59,6 +59,12 @@ def overview(limit: int = 20) -> dict:
         out["error"] = exc.as_dict()
         return out
 
+    try:
+        core.settle_quotes(items)
+    except Exception:
+        pass  # bookkeeping must never take the overview down
+    out["sessions"] = core.spend_by_session()
+    out["allowances"] = core.all_allowances()
     metrics = core.metrics_by_run()
     for run in items:
         if run.get("status") not in core.TERMINAL:
@@ -131,7 +137,10 @@ def inspect(body: dict = Body(...)) -> dict:
         detail = core.inspect(str(body.get("provider") or ""), str(body.get("endpoint") or ""))
     except core.MonidError as exc:
         return {"tool": None, "error": exc.as_dict()}
-    return {"tool": _tool(detail), "error": None}
+    tool = _tool(detail)
+    # So the tool view has a price to show before the form's first estimate comes back.
+    tool["estimate"] = core.estimate(detail.get("price"), core.clean_input(body.get("input")))
+    return {"tool": tool, "error": None}
 
 
 @router.post("/estimate")
@@ -163,3 +172,56 @@ def past_input(run_id: str) -> dict:
         return {"input": core.run_input(run_id), "error": None}
     except core.MonidError as exc:
         return {"input": None, "error": exc.as_dict()}
+
+
+def _results():
+    name = "hermes_monid_results"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "results.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+@router.get("/runs/{run_id}/result")
+def result(run_id: str) -> dict:
+    """A finished run's output, shaped for the result card. Reading a past run is free."""
+    core = _core()
+    try:
+        return {"result": core._run_result(run_id, _results()), "error": None}
+    except core.MonidError as exc:
+        return {"result": None, "error": exc.as_dict()}
+
+
+@router.get("/spend")
+def spend() -> dict:
+    core = _core()
+    try:
+        return {"spend": core.spend_summary(), "error": None}
+    except core.MonidError as exc:
+        return {"spend": None, "error": exc.as_dict()}
+
+
+@router.post("/quotes/{quote_id}/allowance")
+def allowance(quote_id: str, body: dict = Body(...)) -> dict:
+    """Set what the quote's chat may spend without asking. 0 clears it."""
+    core = _core()
+    try:
+        quote = core.load_quote(quote_id)
+        if not quote:
+            return {"allowance": None, "error": {"code": "NOT_FOUND", "message": "No such quote."}}
+        return {"allowance": core.set_allowance(str(quote.get("sessionId") or ""), body.get("limit")), "error": None}
+    except core.MonidError as exc:
+        return {"allowance": None, "error": exc.as_dict()}
+
+
+@router.post("/allowance/clear")
+def clear_allowance(body: dict = Body(...)) -> dict:
+    core = _core()
+    try:
+        core.set_allowance(str(body.get("session") or ""), 0)
+        return {"ok": True, "error": None}
+    except core.MonidError as exc:
+        return {"ok": False, "error": exc.as_dict()}
