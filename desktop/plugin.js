@@ -6,7 +6,8 @@
  *  - a balance chip in the status bar;
  *  - a page for searching Monid's tools, with each tool's input as a form and a live estimate;
  *  - a finished run's results, drawn by kind: places, products, posts, media, or a table;
- *  - a per-chat allowance, tools side by side, spend by day, and pinned tools.
+ *  - a per-chat allowance, tools side by side, spend by day, and pinned tools;
+ *  - plans (several runs, one yes), a real map for places, and a studio for image and video models.
  *
  * Nothing here starts a paid run. Run sends the person's yes into the chat as their own message,
  * and the agent runs it from there. Every backend call is a free read, except Stop, which the
@@ -1155,75 +1156,294 @@ function Stars({ rating, reviews }) {
   })
 }
 
-/**
- * Where the places sit relative to each other. Positions only: there is no street map under it,
- * so nothing is fetched to draw it.
- */
-function DotMap({ items, active, onActive }) {
-  const points = items.map((item, index) => ({ ...item, index })).filter(item => typeof item.lat === 'number' && typeof item.lng === 'number')
+// A real map: OpenStreetMap's own street tiles, laid out by hand so the file needs no map
+// library. In a dark theme the tiles are inverted so the map sits in the app instead of glaring. Pins and rows answer each other; a pin opens a small place card.
+const TILE = 256
+const DARK_TILES = 'invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.86) saturate(0.55)'
 
-  if (points.length < 2) {
+const worldX = (lng, zoom) => ((lng + 180) / 360) * TILE * 2 ** zoom
+const worldY = (lat, zoom) => {
+  const rad = (Math.max(-85, Math.min(85, lat)) * Math.PI) / 180
+
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * TILE * 2 ** zoom
+}
+
+/** The closest zoom at which every point fits the box, and the centre to show it from. */
+function fitMap(points, width, height, pad = 44) {
+  const lats = points.map(point => point.lat)
+  const lngs = points.map(point => point.lng)
+  const box = { n: Math.max(...lats), s: Math.min(...lats), e: Math.max(...lngs), w: Math.min(...lngs) }
+  let zoom = 17
+
+  for (; zoom > 2; zoom -= 1) {
+    const wide = worldX(box.e, zoom) - worldX(box.w, zoom)
+    const tall = worldY(box.s, zoom) - worldY(box.n, zoom)
+
+    if (wide <= width - pad * 2 && tall <= height - pad * 2) {
+      break
+    }
+  }
+
+  return { zoom, x: (worldX(box.w, zoom) + worldX(box.e, zoom)) / 2, y: (worldY(box.n, zoom) + worldY(box.s, zoom)) / 2 }
+}
+
+function TileMap({ items, active, onActive, height = 260 }) {
+  const points = items.map((item, index) => ({ ...item, index })).filter(item => typeof item.lat === 'number' && typeof item.lng === 'number')
+  const frame = useRef(null)
+  const drag = useRef(null)
+  const [width, setWidth] = useState(520)
+  const [dark, setDark] = useState(true)
+  const [view, setView] = useState(null)
+  const [picked, setPicked] = useState(null)
+
+  useEffect(() => {
+    const node = frame.current
+
+    if (!node) {
+      return undefined
+    }
+
+    // Light text means a dark theme: pick the basemap that matches the app.
+    const ink = getComputedStyle(node).color.match(/\d+/g)
+
+    if (ink) {
+      setDark((Number(ink[0]) + Number(ink[1]) + Number(ink[2])) / 3 > 128)
+    }
+
+    setWidth(node.clientWidth || 520)
+
+    if (typeof ResizeObserver !== 'function') {
+      return undefined
+    }
+
+    const observer = new ResizeObserver(() => setWidth(node.clientWidth || 520))
+
+    observer.observe(node)
+
+    return () => observer.disconnect()
+  }, [])
+
+  const count = points.length
+  const fitted = count ? fitMap(points, width, height) : null
+  const at = view || fitted
+
+  if (!at) {
     return null
   }
 
-  const W = 320
-  const H = 220
-  const pad = 22
-  const midLat = points.reduce((sum, p) => sum + p.lat, 0) / points.length
-  const squash = Math.max(0.1, Math.cos((midLat * Math.PI) / 180))
-  const xs = points.map(p => p.lng * squash)
-  const ys = points.map(p => p.lat)
-  const minX = Math.min(...xs)
-  const minY = Math.min(...ys)
-  const spanX = Math.max(Math.max(...xs) - minX, 1e-6)
-  const spanY = Math.max(Math.max(...ys) - minY, 1e-6)
-  const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY)
-  const offX = (W - spanX * scale) / 2
-  const offY = (H - spanY * scale) / 2
-  const most = Math.max(...points.map(p => p.reviews || 1))
+  const size = 2 ** at.zoom
+  const left = at.x - width / 2
+  const top = at.y - height / 2
+  const tiles = []
 
-  return jsxs('svg', {
-    viewBox: `0 0 ${W} ${H}`,
-    role: 'img',
-    'aria-label': 'Where the places are, relative to each other',
-    style: { width: '100%', height: 'auto', display: 'block', borderRadius: 8, background: tint('var(--ui-text-tertiary)', 8) },
+  for (let tx = Math.floor(left / TILE); tx <= Math.floor((left + width) / TILE); tx += 1) {
+    for (let ty = Math.floor(top / TILE); ty <= Math.floor((top + height) / TILE); ty += 1) {
+      if (ty >= 0 && ty < size) {
+        tiles.push({ tx, ty, wrapped: ((tx % size) + size) % size })
+      }
+    }
+  }
+
+  const zoomBy = step => {
+    const zoom = Math.max(2, Math.min(18, at.zoom + step))
+    const factor = 2 ** (zoom - at.zoom)
+
+    setView({ zoom, x: at.x * factor, y: at.y * factor })
+  }
+
+  const down = event => {
+    drag.current = { px: event.clientX, py: event.clientY, x: at.x, y: at.y, zoom: at.zoom, moved: false }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }
+
+  const move = event => {
+    const start = drag.current
+
+    if (!start) {
+      return
+    }
+
+    const dx = event.clientX - start.px
+    const dy = event.clientY - start.py
+
+    if (Math.abs(dx) + Math.abs(dy) > 3) {
+      start.moved = true
+      setView({ zoom: start.zoom, x: start.x - dx, y: start.y - dy })
+    }
+  }
+
+  const up = () => {
+    drag.current = null
+  }
+
+  const shown = picked != null ? points.find(point => point.index === picked) : null
+  const control = {
+    width: 26,
+    height: 26,
+    border: 'none',
+    borderRadius: 6,
+    background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
+    color: 'var(--ui-text-primary)',
+    boxShadow: '0 0 0 1px var(--ui-stroke-secondary)',
+    cursor: 'pointer',
+    font: 'inherit',
+    fontSize: 15,
+    lineHeight: 1
+  }
+
+  return jsxs('div', {
+    ref: frame,
+    style: {
+      position: 'relative',
+      height,
+      borderRadius: 9,
+      overflow: 'hidden',
+      background: tint('var(--ui-text-tertiary)', 10),
+      color: 'var(--ui-text-primary)',
+      userSelect: 'none',
+      touchAction: 'none'
+    },
     children: [
-      ...[1, 2, 3].map(n => jsx('line', { x1: (W / 4) * n, y1: 0, x2: (W / 4) * n, y2: H, stroke: 'var(--ui-stroke-secondary)', strokeWidth: 0.5 }, `v${n}`)),
-      ...[1, 2].map(n => jsx('line', { x1: 0, y1: (H / 3) * n, x2: W, y2: (H / 3) * n, stroke: 'var(--ui-stroke-secondary)', strokeWidth: 0.5 }, `h${n}`)),
+      jsx(
+        'div',
+        {
+          onPointerDown: down,
+          onPointerMove: move,
+          onPointerUp: up,
+          onPointerLeave: up,
+          onWheel: event => zoomBy(event.deltaY < 0 ? 1 : -1),
+          style: { position: 'absolute', inset: 0, cursor: 'grab' },
+          children: tiles.map(tile =>
+            jsx(
+              'img',
+              {
+                src: `https://tile.openstreetmap.org/${at.zoom}/${tile.wrapped}/${tile.ty}.png`,
+                alt: '',
+                draggable: false,
+                style: {
+                  position: 'absolute',
+                  left: Math.round(tile.tx * TILE - left),
+                  top: Math.round(tile.ty * TILE - top),
+                  width: TILE,
+                  height: TILE,
+                  pointerEvents: 'none',
+                  filter: dark ? DARK_TILES : 'saturate(0.8)'
+                }
+              },
+              `${at.zoom}/${tile.tx}/${tile.ty}`
+            )
+          )
+        },
+        'tiles'
+      ),
       ...points
         .slice()
-        .sort((a, b) => (a.index === active ? 1 : 0) - (b.index === active ? 1 : 0))
+        .sort((a, b) => (a.index === active || a.index === picked ? 1 : 0) - (b.index === active || b.index === picked ? 1 : 0))
         .map(point => {
-          const x = offX + (point.lng * squash - minX) * scale
-          const y = H - offY - (point.lat - minY) * scale
-          const on = point.index === active
-          const r = 4 + 5 * Math.sqrt((point.reviews || 1) / most)
+          const on = point.index === active || point.index === picked
+          const side = on ? 30 : 24
 
-          return jsxs(
-            'g',
+          return jsx(
+            'button',
             {
+              type: 'button',
+              'aria-label': point.title,
               onMouseEnter: () => onActive(point.index),
               onMouseLeave: () => onActive(null),
-              style: { cursor: 'default' },
-              children: [
-                jsx('circle', { cx: x, cy: y, r: on ? r + 3 : r, fill: tint('var(--ui-accent)', on ? 55 : 28), stroke: 'var(--ui-accent)', strokeWidth: on ? 1.5 : 1 }),
-                point.index < 9 || on
-                  ? jsx('text', {
-                      x,
-                      y: y + 3,
-                      textAnchor: 'middle',
-                      fontSize: 8,
-                      fontWeight: 700,
-                      fill: 'var(--ui-text-primary)',
-                      style: { pointerEvents: 'none' },
-                      children: point.index + 1
-                    })
-                  : null
-              ]
+              onClick: () => setPicked(picked === point.index ? null : point.index),
+              style: {
+                position: 'absolute',
+                left: worldX(point.lng, at.zoom) - left - side / 2,
+                top: worldY(point.lat, at.zoom) - top - side / 2,
+                width: side,
+                height: side,
+                borderRadius: 999,
+                border: 'none',
+                background: 'var(--ui-text-primary)',
+                color: 'var(--ui-text-primary)',
+                outline: on ? '3px solid var(--ui-accent)' : 'none',
+                font: 'inherit',
+                fontSize: on ? 13 : 11,
+                fontWeight: 700,
+                lineHeight: 1,
+                padding: 0,
+                cursor: 'pointer',
+                boxShadow: `0 1px 6px ${tint('var(--ui-text-tertiary)', 70)}`,
+                transition: 'width 120ms ease, height 120ms ease, left 120ms ease, top 120ms ease'
+              },
+              children: jsx('span', { style: { filter: 'invert(1)', display: 'inline-block' }, children: point.index + 1 })
             },
             point.index
           )
-        })
+        }),
+      jsxs(
+        'div',
+        {
+          style: { position: 'absolute', right: 8, top: 8, display: 'grid', gap: 4 },
+          children: [
+            jsx('button', { type: 'button', 'aria-label': 'Zoom in', style: control, onClick: () => zoomBy(1), children: '+' }),
+            jsx('button', { type: 'button', 'aria-label': 'Zoom out', style: control, onClick: () => zoomBy(-1), children: '−' }),
+            view ? jsx('button', { type: 'button', 'aria-label': 'Show all places', style: { ...control, fontSize: 12 }, onClick: () => setView(null), children: '⤢' }) : null
+          ]
+        },
+        'controls'
+      ),
+      shown
+        ? jsxs(
+            'div',
+            {
+              style: {
+                position: 'absolute',
+                left: 8,
+                bottom: 8,
+                maxWidth: 'calc(100% - 60px)',
+                display: 'grid',
+                gridTemplateColumns: shown.image ? '54px minmax(0, 1fr)' : 'minmax(0, 1fr)',
+                gap: 10,
+                alignItems: 'center',
+                padding: 8,
+                borderRadius: 9,
+                background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
+                boxShadow: '0 0 0 1px var(--ui-stroke-secondary)'
+              },
+              children: [
+                shown.image ? jsx(Thumb, { src: shown.image, size: 54 }) : null,
+                jsxs('div', {
+                  style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 2 },
+                  children: [
+                    jsx('span', { dir: 'auto', style: { fontWeight: 600, fontSize: 13, ...S.clip }, children: shown.title }),
+                    jsx(Stars, { rating: shown.rating, reviews: shown.reviews }),
+                    shown.subtitle ? jsx('span', { dir: 'auto', style: { ...S.muted, fontSize: 11, ...S.clip }, children: shown.subtitle }) : null,
+                    shown.url ? jsx('div', { children: jsx(Button, { size: 'xs', variant: 'link', onClick: () => openLink(shown.url), children: 'Open in Maps' }) }) : null
+                  ]
+                })
+              ]
+            },
+            'place'
+          )
+        : null,
+      jsx(
+        'button',
+        {
+          type: 'button',
+          onClick: () => void os?.openExternal?.('https://www.openstreetmap.org/copyright'),
+          style: {
+            position: 'absolute',
+            right: 6,
+            bottom: 4,
+            border: 'none',
+            background: 'transparent',
+            color: 'var(--ui-text-secondary)',
+            font: 'inherit',
+            fontSize: 9,
+            padding: '1px 5px',
+            borderRadius: 4,
+            cursor: 'pointer'
+          },
+          children: '© OpenStreetMap contributors'
+        },
+        'credit'
+      )
     ]
   })
 }
@@ -1231,19 +1451,14 @@ function DotMap({ items, active, onActive }) {
 function Places({ items, limit }) {
   const [active, setActive] = useState(null)
   const shown = items.slice(0, limit)
+  const mapped = shown.filter(item => typeof item.lat === 'number').length
 
   return jsxs('div', {
-    style: { display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' },
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 },
     children: [
-      jsxs('div', {
-        style: { flex: '1 1 220px', minWidth: 200, maxWidth: 360, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 4 },
-        children: [
-          jsx(DotMap, { items: shown, active, onActive: setActive }),
-          jsx('span', { style: { ...S.muted, fontSize: 10 }, children: 'Positions relative to each other. Bigger dots have more reviews.' })
-        ]
-      }),
+      mapped ? jsx(TileMap, { items: shown, active, onActive: setActive, height: limit > 5 ? 340 : 260 }) : null,
       jsx('div', {
-        style: { flex: '2 1 260px', minWidth: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+        style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
         children: shown.map((item, index) =>
           jsxs(
             'div',
@@ -1253,9 +1468,9 @@ function Places({ items, limit }) {
               onClick: () => openLink(item.url),
               style: {
                 display: 'grid',
-                gridTemplateColumns: '18px minmax(0, 1fr) auto',
-                columnGap: 8,
-                alignItems: 'baseline',
+                gridTemplateColumns: item.image ? '20px 36px minmax(0, 1fr) auto' : '20px minmax(0, 1fr) auto',
+                columnGap: 9,
+                alignItems: 'center',
                 padding: '5px 6px',
                 borderRadius: 6,
                 cursor: item.url ? 'pointer' : 'default',
@@ -1263,11 +1478,18 @@ function Places({ items, limit }) {
               },
               children: [
                 jsx('span', { style: { ...S.muted, ...S.num, fontSize: 11 }, children: index + 1 }),
+                item.image ? jsx(Thumb, { src: item.image, size: 36 }) : null,
                 jsxs('span', {
                   style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
                   children: [
                     jsx('span', { dir: 'auto', style: { fontWeight: 550, fontSize: 13, ...S.clip }, children: item.title }),
-                    item.subtitle ? jsx('span', { dir: 'auto', style: { ...S.muted, fontSize: 11, ...S.clip }, children: item.subtitle }) : null
+                    item.subtitle || item.closed
+                      ? jsx('span', {
+                          dir: 'auto',
+                          style: { ...S.muted, fontSize: 11, ...S.clip, color: item.closed ? 'var(--ui-red)' : undefined },
+                          children: item.closed ? 'Permanently closed' : item.subtitle
+                        })
+                      : null
                   ]
                 }),
                 jsx(Stars, { rating: item.rating, reviews: item.reviews })
@@ -1281,11 +1503,12 @@ function Places({ items, limit }) {
   })
 }
 
-function Thumb({ src, ratio = '1 / 1' }) {
+function Thumb({ src, ratio = '1 / 1', size = null }) {
   const [broken, setBroken] = useState(false)
+  const box = size ? { width: size, height: size } : { width: '100%', aspectRatio: ratio }
 
   if (!src || broken) {
-    return jsx('div', { style: { aspectRatio: ratio, borderRadius: 7, background: tint('var(--ui-text-tertiary)', 10) } })
+    return jsx('div', { style: { ...box, borderRadius: 7, background: tint('var(--ui-text-tertiary)', 10) } })
   }
 
   return jsx('img', {
@@ -1294,7 +1517,7 @@ function Thumb({ src, ratio = '1 / 1' }) {
     loading: 'lazy',
     referrerPolicy: 'no-referrer',
     onError: () => setBroken(true),
-    style: { width: '100%', aspectRatio: ratio, objectFit: 'cover', borderRadius: 7, display: 'block', background: tint('var(--ui-text-tertiary)', 10) }
+    style: { ...box, objectFit: 'cover', borderRadius: 7, display: 'block', background: tint('var(--ui-text-tertiary)', 10) }
   })
 }
 
@@ -1327,9 +1550,10 @@ function Products({ items, limit }) {
   })
 }
 
-function Media({ media, limit }) {
+function Media({ media, limit, wide = false }) {
   return jsx('div', {
-    style: { display: 'grid', gridTemplateColumns: `repeat(auto-fill, minmax(${media.length === 1 ? 260 : 170}px, 1fr))`, gap: 10 },
+    // One file gets the card's width: a single image or clip is the whole result.
+    style: { display: 'grid', gridTemplateColumns: wide || media.length === 1 ? 'minmax(0, 1fr)' : 'repeat(auto-fill, minmax(170px, 1fr))', gap: 10 },
     children: media.slice(0, limit).map((item, index) =>
       item.video
         ? jsx('video', { src: item.url, controls: true, preload: 'metadata', style: { width: '100%', borderRadius: 8, display: 'block' } }, index)
@@ -1355,7 +1579,10 @@ function Posts({ items, limit }) {
                   style: { ...S.row, gap: 7 },
                   children: [item.author ? jsx(Monogram, { name: item.author, size: 20 }) : null, jsx('span', { dir: 'auto', style: { fontWeight: 600, ...S.clip }, children: item.author || item.title || '' })]
                 }),
-                jsx('span', { style: { ...S.muted, fontSize: 11, whiteSpace: 'nowrap' }, children: item.date || '' })
+                jsxs('span', {
+                  style: { ...S.row, gap: 8 },
+                  children: [jsx(Stars, { rating: item.rating }), jsx('span', { style: { ...S.muted, fontSize: 11, whiteSpace: 'nowrap' }, children: item.date || '' })]
+                })
               ]
             }),
             jsx('span', {
@@ -1468,7 +1695,7 @@ function Facts({ facts }) {
 const KIND_LABEL = { places: 'place', products: 'product', posts: 'post', cards: 'result', table: 'row', media: 'file' }
 
 /** A finished run's results. `brief` is the short form the quote card shows before "Show all". */
-function ResultView({ runId, brief = false, bare = false }) {
+function ResultView({ runId, brief = false, bare = false, plain = false }) {
   const [state, setState] = useState({ result: null, error: null, loaded: false })
   const [all, setAll] = useState(!brief)
   const [asTable, setAsTable] = useState(false)
@@ -1516,7 +1743,7 @@ function ResultView({ runId, brief = false, bare = false }) {
   const view = result.view
   const count = view?.kind === 'media' ? view.media.length : view?.items?.length ?? 0
   const limit = all ? 40 : view?.kind === 'products' || view?.kind === 'media' ? 4 : 5
-  const noun = KIND_LABEL[view?.kind] || 'result'
+  const noun = view?.kind === 'posts' && view.items?.some(item => typeof item.rating === 'number') ? 'review' : KIND_LABEL[view?.kind] || 'result'
   const tabular = view && view.kind !== 'table' && view.kind !== 'media' && view.kind !== 'facts' && view.columns?.length > 0
 
   const header = jsxs('div', {
@@ -1556,7 +1783,7 @@ function ResultView({ runId, brief = false, bare = false }) {
   } else if (view.kind === 'products') {
     body = jsx(Products, { items: view.items, limit })
   } else if (view.kind === 'media') {
-    body = jsx(Media, { media: view.media, limit })
+    body = jsx(Media, { media: view.media, limit, wide: plain })
   } else if (view.kind === 'posts') {
     body = jsx(Posts, { items: view.items, limit })
   } else if (view.kind === 'cards') {
@@ -1566,7 +1793,7 @@ function ResultView({ runId, brief = false, bare = false }) {
   }
 
   return frame([
-    jsx('div', { children: header }, 'head'),
+    plain && view?.kind === 'media' ? null : jsx('div', { children: header }, 'head'),
     jsx('div', { style: { minWidth: 0 }, children: body }, 'body'),
     view && count > limit
       ? jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setAll(true), children: `Show all ${count}` }) }, 'more')
@@ -2056,6 +2283,491 @@ function CompareView({ tools, onBack, onOpen }) {
 }
 
 // ---------------------------------------------------------------------------
+// Plan card: several runs, one price, one yes
+// ---------------------------------------------------------------------------
+
+const PLAN_ID = /^p_[a-f0-9]{12}$/
+
+function usePlan(id) {
+  const [state, setState] = useState({ plan: null, error: null, loaded: false })
+
+  useEffect(() => {
+    let live = true
+    let timer = null
+    const started = Date.now()
+
+    const load = async () => {
+      try {
+        const data = await rest(`/plans/${id}`)
+
+        if (!live) {
+          return
+        }
+
+        setState({ plan: data.plan, error: data.error, loaded: true })
+
+        const plan = data.plan
+        const working = plan && plan.state === 'confirmed' && plan.quotes.some(quote => !quote.run || isActive(quote.run))
+        const undecided = plan && plan.state === 'open' && !plan.expired && Date.now() - started < 5 * 60000
+        const missing = !plan && Date.now() - started < 8000
+
+        if ((working && Date.now() - started < 25 * 60000) || undecided || missing) {
+          timer = window.setTimeout(load, missing ? 1200 : undecided ? 3500 : 2500)
+        }
+      } catch (error) {
+        if (live) {
+          setState(current => ({ ...current, error: { code: 'BACKEND', message: error?.message || 'The Monid backend is not reachable.' }, loaded: true }))
+        }
+      }
+    }
+
+    void load()
+
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [id, state.plan?.state])
+
+  return [state, setState]
+}
+
+/** The two or three values that say what a step will do. */
+function inputSummary(input) {
+  return inputRows(input)
+    .filter(([key]) => !/^(language|limit|hl|gl)$/i.test(key))
+    .slice(0, 2)
+    .map(([, value]) => (value.length > 46 ? `${value.slice(0, 46)}…` : value))
+    .join(' · ')
+}
+
+function PlanStep({ quote, index, last, now, chain }) {
+  const run = quote.run
+  const done = run && !isActive(run)
+  const color = run ? statusColor(run.status) : 'var(--ui-text-tertiary)'
+
+  return jsxs('div', {
+    style: { display: 'grid', gridTemplateColumns: '26px minmax(0, 1fr)', columnGap: 10 },
+    children: [
+      jsxs('div', {
+        style: { display: 'grid', justifyItems: 'center', gridTemplateRows: 'auto 1fr' },
+        children: [
+          jsx('span', {
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              borderRadius: 999,
+              fontSize: 11,
+              fontWeight: 700,
+              ...S.num,
+              color: run ? color : 'var(--ui-text-secondary)',
+              background: run ? tint(color, 22) : tint('var(--ui-text-tertiary)', 22)
+            },
+            children: done && run.status === 'COMPLETED' ? '✓' : index + 1
+          }),
+          chain && !last ? jsx('span', { style: { width: 2, minHeight: 14, marginTop: 4, borderRadius: 2, background: tint('var(--ui-text-tertiary)', 30) } }) : null
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 5, paddingBottom: last ? 0 : 12 },
+        children: [
+          jsxs('div', {
+            style: { ...S.between, alignItems: 'baseline' },
+            children: [
+              jsxs('span', {
+                style: { ...S.row, gap: 7, alignItems: 'baseline', minWidth: 0 },
+                children: [
+                  jsx('span', { style: { alignSelf: 'center', display: 'inline-flex' }, children: jsx(Monogram, { name: quote.providerName || quote.provider, size: 18 }) }),
+                  jsx('span', { dir: 'auto', style: { fontWeight: 600, fontSize: 13, ...S.clip }, children: quote.label || quote.providerName }),
+                  jsx('span', { style: { ...S.mono, ...S.muted, fontSize: 11, ...S.clip }, children: `${quote.providerName} ${quote.endpoint}` })
+                ]
+              }),
+              jsx('span', {
+                style: { ...S.num, fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', color: done ? 'var(--ui-text-secondary)' : 'var(--ui-text-primary)' },
+                children: done && typeof run.cost?.value === 'number' ? (run.cost.value === 0 ? 'Not charged' : money(run.cost.value)) : priceLabel(quote.estimate)
+              })
+            ]
+          }),
+          jsx('div', {
+            dir: 'auto',
+            style: { ...S.muted, fontSize: 11, ...S.clip },
+            children: quote.inputPending ? `${inputSummary(quote.input) || 'Input'} · filled in from the step before` : inputSummary(quote.input) || quote.estimate?.basis
+          }),
+          run && isActive(run) ? jsx(Progress, { run, metrics: quote.metrics, now }) : null,
+          done && run.status !== 'COMPLETED' ? jsx('div', { style: { fontSize: 11, color }, children: statusLabel(run.status) }) : null
+        ]
+      })
+    ]
+  })
+}
+
+function PlanCard({ id, sessionId }) {
+  const [{ plan, error, loaded }, setState] = usePlan(id)
+  const [busy, setBusy] = useState(false)
+  const running = plan?.state === 'confirmed' && plan.quotes.some(quote => !quote.run || isActive(quote.run))
+  const now = useNow(Boolean(running))
+
+  if (!plan) {
+    return jsxs('div', {
+      style: { ...S.card, ...S.pad, ...S.row, ...S.muted },
+      children: loaded
+        ? [jsx(Coin, {}), jsx('span', { children: error?.code === 'BACKEND' ? 'Monid plan: the Monid plugin backend is not enabled in this Hermes.' : 'Monid plan: this plan is no longer available.' })]
+        : [jsx(GlyphSpinner, {}), jsx('span', { children: 'Loading the Monid plan…' })]
+    })
+  }
+
+  const compare = plan.layout === 'compare'
+  const total = plan.total || {}
+  const label = priceLabel(total)
+  const worst = typeof total.max === 'number' ? total.max : typeof total.min === 'number' ? total.min : null
+  const balance = typeof plan.balance === 'number' ? plan.balance : null
+  const short = balance != null && typeof total.min === 'number' && total.min > balance
+  const finished = plan.quotes.filter(quote => quote.run && !isActive(quote.run))
+  const withResults = finished.filter(quote => quote.run.status === 'COMPLETED' && quote.run.resultCount !== 0)
+  const charged = finished.reduce((sum, quote) => sum + (typeof quote.run.cost?.value === 'number' ? quote.run.cost.value : 0), 0)
+
+  const decide = async state => {
+    try {
+      await rest(`/plans/${id}/state`, { method: 'POST', body: { state } })
+    } catch {
+      // The message in the chat is what the agent acts on.
+    }
+
+    setState(current => ({ ...current, plan: { ...current.plan, state } }))
+  }
+
+  const confirm = async () => {
+    setBusy(true)
+
+    const sent = host.composer.submit(sessionId ?? null, `Yes, run the plan${plan.title ? `: ${plan.title}` : ''} (plan ${plan.id}, ${plan.quotes.length} steps, ${label}).`)
+
+    if (!sent) {
+      setBusy(false)
+      host.notify({ kind: 'warning', message: 'Open that chat to confirm the plan.' })
+
+      return
+    }
+
+    watch(5 * 60000)
+    await decide('confirmed')
+    setBusy(false)
+  }
+
+  const cancel = async () => {
+    setBusy(true)
+    host.composer.submit(sessionId ?? null, `Don't run it (plan ${plan.id}).`)
+    await decide('dismissed')
+    setBusy(false)
+  }
+
+  const footer = (() => {
+    if (plan.state === 'dismissed') {
+      return jsx('div', { style: { ...S.pad, ...S.divider, ...S.muted }, children: 'Cancelled. Nothing was run.' })
+    }
+
+    if (plan.state === 'confirmed') {
+      return jsxs('div', {
+        style: { ...S.pad, ...S.divider, ...S.between },
+        children: [
+          jsx(Pill, {
+            color: running ? 'var(--ui-accent)' : 'var(--ui-green)',
+            children: running ? `Running · ${finished.length} of ${plan.quotes.length} done` : `${finished.length} of ${plan.quotes.length} done`
+          }),
+          jsx('span', { style: { ...S.soft, ...S.num, fontSize: 12 }, children: finished.length ? `Charged ${money(charged)} so far` : 'Confirmed. Waiting for the first step…' })
+        ]
+      })
+    }
+
+    if (plan.expired) {
+      return jsx('div', { style: { ...S.pad, ...S.divider, ...S.muted }, children: 'This plan is more than 30 minutes old. Ask again for current prices.' })
+    }
+
+    return jsxs('div', {
+      style: { ...S.pad, ...S.divider, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
+      children: [
+        jsxs('div', {
+          style: S.row,
+          children: [
+            jsx(Button, { size: 'sm', disabled: busy || short, onClick: confirm, children: total.exact && typeof total.max === 'number' ? `Run all ${plan.quotes.length} · ${label}` : `Run all ${plan.quotes.length}` }),
+            jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: cancel, children: 'Cancel' }),
+            short ? jsx(Button, { size: 'xs', variant: 'link', onClick: () => os?.openExternal?.(WALLET), children: 'Top up' }) : null
+          ]
+        }),
+        plan.canAllow
+          ? jsx(AllowanceRow, {
+              quote: { id: plan.quotes[0].id, allowance: plan.allowance },
+              onChange: allowance => setState(current => ({ ...current, plan: { ...current.plan, allowance } }))
+            })
+          : null
+      ]
+    })
+  })()
+
+  return jsxs('div', {
+    style: { ...S.card, maxWidth: compare && withResults.length ? 760 : 560 },
+    children: [
+      jsxs('div', {
+        style: { ...S.pad, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, opacity: plan.state === 'dismissed' || plan.expired ? 0.55 : 1 },
+        children: [
+          jsxs('div', {
+            style: S.between,
+            children: [
+              jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), compare ? 'Monid plan · side by side' : `Monid plan · ${plan.quotes.length} steps`] }),
+              jsx('span', { style: { ...S.muted, fontSize: 11 }, children: 'One yes covers every step' })
+            ]
+          }),
+          plan.title ? jsx('div', { dir: 'auto', style: { fontWeight: 600, fontSize: 15 }, children: plan.title }) : null,
+          jsx('div', {
+            style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+            children: plan.quotes.map((quote, index) => jsx(PlanStep, { quote, index, last: index === plan.quotes.length - 1, now, chain: !compare }, quote.id))
+          }),
+          jsxs('div', {
+            style: { ...S.between, alignItems: 'flex-end', borderTop: line, paddingTop: 10 },
+            children: [
+              jsxs('div', {
+                style: { display: 'grid', gap: 3 },
+                children: [
+                  jsx('div', { style: S.big, children: label }),
+                  jsx('div', {
+                    style: { ...S.soft, fontSize: 12 },
+                    children: total.exact ? `for all ${plan.quotes.length} steps` : total.max == null ? 'at least one step is billed on what it uses' : `for all ${plan.quotes.length} steps, at most`
+                  })
+                ]
+              }),
+              balance != null
+                ? jsx('div', {
+                    style: { fontSize: 12, ...S.num, textAlign: 'right', color: short ? 'var(--ui-yellow)' : 'var(--ui-text-tertiary)' },
+                    children: short ? `Balance ${money(balance)} does not cover it` : worst != null ? `Balance ${money(balance)} → ${money(Math.max(0, balance - worst))}` : `Balance ${money(balance)}`
+                  })
+                : null
+            ]
+          })
+        ]
+      }),
+      footer,
+      withResults.length
+        ? jsx('div', {
+            style: {
+              ...S.pad,
+              ...S.divider,
+              display: 'grid',
+              gap: 14,
+              gridTemplateColumns: compare ? `repeat(${Math.min(withResults.length, 3)}, minmax(0, 1fr))` : 'minmax(0, 1fr)'
+            },
+            children: withResults.map(quote =>
+              jsxs(
+                'div',
+                {
+                  style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8, alignContent: 'start' },
+                  children: [
+                    jsxs('div', {
+                      style: S.between,
+                      children: [
+                        jsxs('span', {
+                          style: { ...S.row, gap: 7 },
+                          children: [jsx(Monogram, { name: quote.providerName, size: 18 }), jsx('span', { dir: 'auto', style: { fontWeight: 600, fontSize: 13, ...S.clip }, children: quote.label || quote.providerName })]
+                        }),
+                        jsx('span', { style: { ...S.muted, ...S.num, fontSize: 11, whiteSpace: 'nowrap' }, children: typeof quote.run.cost?.value === 'number' ? money(quote.run.cost.value) : '' })
+                      ]
+                    }),
+                    jsx(ResultView, { runId: quote.run.runId, brief: true, bare: true, plain: compare })
+                  ]
+                },
+                quote.id
+              )
+            )
+          })
+        : null
+    ]
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Studio: one prompt, several models, side by side
+// ---------------------------------------------------------------------------
+
+const $studio = atom({ kind: 'image', prompt: '', picked: [], options: {}, loading: false, error: null })
+
+async function loadStudio(kind) {
+  const state = $studio.get()
+
+  if (state.options[kind] || state.loading) {
+    return
+  }
+
+  $studio.set({ ...state, loading: true, error: null })
+
+  try {
+    const data = await rest(`/studio/options?kind=${kind}`)
+
+    $studio.set({ ...$studio.get(), loading: false, error: data.error, options: { ...$studio.get().options, [kind]: data.options ?? [] } })
+  } catch (error) {
+    $studio.set({ ...$studio.get(), loading: false, error: { message: error?.message || 'Could not load the models.' } })
+  }
+}
+
+function StudioOption({ option, picked, disabled, onToggle }) {
+  const estimate = option.estimate || {}
+  const usage = estimate.max == null && estimate.min == null
+
+  return jsxs('button', {
+    type: 'button',
+    disabled,
+    onClick: onToggle,
+    style: {
+      ...S.card,
+      maxWidth: 'none',
+      display: 'grid',
+      gridTemplateColumns: 'minmax(0, 1fr)',
+      gap: 6,
+      padding: '11px 13px',
+      textAlign: 'left',
+      cursor: disabled ? 'default' : 'pointer',
+      font: 'inherit',
+      fontSize: 13,
+      opacity: disabled ? 0.45 : 1,
+      borderColor: picked ? 'var(--ui-accent)' : 'var(--ui-stroke-secondary)',
+      background: picked ? tint('var(--ui-accent)', 10) : 'var(--ui-widget-surface-background, transparent)'
+    },
+    children: [
+      jsxs('div', {
+        style: S.between,
+        children: [
+          jsxs('span', {
+            style: { ...S.row, gap: 8 },
+            children: [jsx(Monogram, { name: option.providerName, size: 22 }), jsx('span', { style: { fontWeight: 600, ...S.clip }, children: option.label })]
+          }),
+          jsx('span', { style: { fontSize: 11, color: picked ? 'var(--ui-accent)' : 'var(--ui-text-tertiary)' }, children: picked ? '✓ Picked' : '' })
+        ]
+      }),
+      jsx('div', { style: { ...S.muted, fontSize: 11, ...S.clip }, children: option.providerName }),
+      jsxs('div', {
+        style: { ...S.between, ...S.num, fontSize: 12 },
+        children: [
+          jsx('span', { style: { fontWeight: 600 }, children: usage ? 'Billed on use' : priceLabel(estimate) }),
+          jsx('span', { style: { ...S.muted, fontSize: 11 }, children: option.metrics?.runTimeMs ? `typical ${seconds(option.metrics.runTimeMs.p50)}` : '' })
+        ]
+      })
+    ]
+  })
+}
+
+function Studio() {
+  const studio = useValue($studio)
+  const overview = useValue($overview)
+  const [sending, setSending] = useState(false)
+  const options = studio.options[studio.kind]
+
+  useEffect(() => {
+    void loadStudio(studio.kind)
+  }, [studio.kind])
+
+  const set = patch => $studio.set({ ...$studio.get(), ...patch })
+  const picked = (options || []).filter(option => studio.picked.includes(option.id))
+  const known = picked.filter(option => typeof option.estimate?.max === 'number')
+  const total = known.reduce((sum, option) => sum + option.estimate.max, 0)
+  const open = picked.length - known.length
+  const ready = studio.prompt.trim().length > 0 && picked.length >= 2
+
+  const toggle = option =>
+    set({ picked: studio.picked.includes(option.id) ? studio.picked.filter(id => id !== option.id) : [...studio.picked, option.id].slice(0, 4) })
+
+  const send = async () => {
+    setSending(true)
+
+    const prompt = studio.prompt.trim()
+    const steps = picked.map(option => ({
+      label: option.label,
+      provider: option.provider,
+      endpoint: option.endpoint,
+      input: { body: { ...option.fixed, [option.promptKey]: prompt } }
+    }))
+
+    await draftInChat(
+      `Use Monid to run this as one compare plan: call monid_plan with layout "compare", title ${JSON.stringify(prompt.slice(0, 60))} and these steps: ${JSON.stringify(steps)}. Quote it first.`
+    )
+    setSending(false)
+  }
+
+  return jsxs('div', {
+    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 18 },
+    children: [
+      jsxs('div', {
+        style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 },
+        children: [
+          jsx('div', { style: S.eyebrow, children: 'Prompt' }),
+          jsx(Textarea, {
+            style: { ...control, minHeight: 84, fontSize: 14, lineHeight: 1.45, padding: '10px 12px' },
+            rows: 3,
+            value: studio.prompt,
+            placeholder: studio.kind === 'image' ? 'Describe the image. The same prompt goes to every model you pick.' : 'Describe the clip. The same prompt goes to every model you pick.',
+            onChange: event => set({ prompt: event.target.value })
+          })
+        ]
+      }),
+      jsxs('div', {
+        style: { ...S.between, flexWrap: 'wrap' },
+        children: [
+          jsxs('div', {
+            style: S.row,
+            children: [
+              jsx('span', { style: S.eyebrow, children: 'Models' }),
+              ...['image', 'video'].map(kind =>
+                jsx(Button, { size: 'xs', variant: studio.kind === kind ? 'secondary' : 'ghost', onClick: () => set({ kind, picked: [] }), children: kind === 'image' ? 'Image' : 'Video' }, kind)
+              )
+            ]
+          }),
+          jsx('span', { style: { ...S.muted, fontSize: 11 }, children: 'Pick two to four to see them side by side.' })
+        ]
+      }),
+      studio.error
+        ? jsx('div', { style: { fontSize: 12, color: 'var(--ui-yellow)' }, children: studio.error.message })
+        : !options
+          ? jsxs('div', { style: { ...S.row, ...S.muted, fontSize: 12 }, children: [jsx(GlyphSpinner, {}), 'Reading the models and their prices from Monid…'] })
+          : options.length === 0
+            ? jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'Monid returned no models the studio can drive with a prompt alone.' })
+            : jsx('div', {
+                style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 10 },
+                children: options.map(option =>
+                  jsx(StudioOption, { option, picked: studio.picked.includes(option.id), disabled: !studio.picked.includes(option.id) && studio.picked.length >= 4, onToggle: () => toggle(option) }, option.id)
+                )
+              }),
+      jsxs('div', {
+        style: { ...S.card, maxWidth: 'none', ...S.pad, ...S.between, flexWrap: 'wrap', gap: 14 },
+        children: [
+          jsxs('div', {
+            style: { display: 'grid', gap: 3 },
+            children: [
+              jsx('div', { style: S.big, children: picked.length ? (known.length ? `${open ? 'at least ' : ''}${money(total)}` : 'Billed on use') : '$0' }),
+              jsx('div', {
+                style: { ...S.soft, fontSize: 12 },
+                children: picked.length
+                  ? `${picked.length} model${picked.length === 1 ? '' : 's'}${open ? `, ${open} billed on what ${open === 1 ? 'it uses' : 'they use'}` : ''}`
+                  : 'Nothing picked yet'
+              }),
+              typeof overview?.wallet?.balance === 'number' ? jsx('div', { style: { ...S.muted, fontSize: 11, ...S.num }, children: `Balance ${money(overview.wallet.balance)}` }) : null
+            ]
+          }),
+          jsxs('div', {
+            style: { display: 'grid', gap: 6, justifyItems: 'end' },
+            children: [
+              jsx(Button, { size: 'sm', disabled: !ready || sending, onClick: send, children: 'Send to chat' }),
+              jsx('span', {
+                style: { fontSize: 11, color: 'var(--ui-text-tertiary)' },
+                children: ready ? 'Opens a new chat. Nothing runs until you confirm the plan there.' : 'Write a prompt and pick at least two models.'
+              })
+            ]
+          })
+        ]
+      })
+    ]
+  })
+}
+
+// ---------------------------------------------------------------------------
 // Catalog page
 // ---------------------------------------------------------------------------
 
@@ -2086,7 +2798,7 @@ const PARTS = [
 ]
 
 // What the page was showing, kept while the plugin is loaded so coming back does not start over.
-const CATALOG_START = { query: '', results: null, error: null, loading: false, open: null, compare: [], comparing: false, result: null }
+const CATALOG_START = { query: '', results: null, error: null, loading: false, open: null, compare: [], comparing: false, result: null, tab: 'find' }
 const $catalog = atom(CATALOG_START)
 
 /** Show one run's results on the page, from anywhere. */
@@ -2811,8 +3523,38 @@ function CatalogPage() {
               style: { display: 'grid', gap: 4 },
               children: [
                 jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid'] }),
-                jsx('div', { style: { fontSize: 22, fontWeight: 650, letterSpacing: '-0.02em' }, children: 'Find a tool' }),
-                jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'Searching and looking at a tool is free. A run is paid, and always asks first.' })
+                jsxs('div', {
+                  style: { ...S.row, gap: 4 },
+                  children: [
+                    ['find', 'Find a tool'],
+                    ['studio', 'Studio']
+                  ].map(([tab, label]) =>
+                    jsx(
+                      'button',
+                      {
+                        type: 'button',
+                        onClick: () => $catalog.set({ ...$catalog.get(), tab, open: null, result: null, comparing: false }),
+                        style: {
+                          border: 'none',
+                          background: 'transparent',
+                          padding: '0 10px 0 0',
+                          cursor: 'pointer',
+                          font: 'inherit',
+                          fontSize: 22,
+                          fontWeight: 650,
+                          letterSpacing: '-0.02em',
+                          color: (catalog.tab || 'find') === tab ? 'var(--ui-text-primary)' : 'var(--ui-text-tertiary)'
+                        },
+                        children: label
+                      },
+                      tab
+                    )
+                  )
+                }),
+                jsx('div', {
+                  style: { ...S.muted, fontSize: 12 },
+                  children: catalog.tab === 'studio' ? 'One prompt, several models, side by side. You confirm one price for all of them.' : 'Searching and looking at a tool is free. A run is paid, and always asks first.'
+                })
               ]
             }),
             typeof overview?.wallet?.balance === 'number'
@@ -2835,6 +3577,8 @@ function CatalogPage() {
               })
             : catalog.open
             ? jsx(ToolDetail, { pick: catalog.open, onBack: () => open(null) })
+            : catalog.tab === 'studio'
+            ? jsx(Studio, {})
             : catalog.comparing && compared.length >= 2
             ? jsx(CompareView, {
                 tools: compared,
@@ -2942,6 +3686,7 @@ export default {
       $pins.set(Array.isArray(saved) ? saved.filter(pin => pin && pin.id && pin.provider && pin.endpoint) : [])
     } catch {
       $pins.set([])
+      $studio.set({ kind: 'image', prompt: '', picked: [], options: {}, loading: false, error: null })
     }
     lastLoad = 0
     watchUntil = 0
@@ -2988,6 +3733,18 @@ export default {
             return QUOTE_ID.test(id)
               ? jsx('div', { style: { margin: '6px 0' }, children: jsx(QuoteCard, { id, sessionId }) })
               : null
+          }
+        }
+      },
+      {
+        id: 'plan',
+        area: TRANSCRIPT_DIRECTIVE_AREA,
+        data: {
+          name: 'monid-plan',
+          render: ({ attrs, sessionId }) => {
+            const id = String((attrs && attrs.id) || '')
+
+            return PLAN_ID.test(id) ? jsx('div', { style: { margin: '6px 0' }, children: jsx(PlanCard, { id, sessionId }) }) : null
           }
         }
       },

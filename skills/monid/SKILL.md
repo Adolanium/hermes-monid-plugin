@@ -267,6 +267,14 @@ never runs anything.
    it.
 4. Run exactly the input you quoted. If the input changes, make a new quote and ask again.
 
+**Several runs: quote them as one plan.** When a request needs more than one paid run (the same
+prompt on several models, or a chain where one run feeds the next), call `monid_plan` with the
+steps instead of quoting each run. It returns one `::monid-plan{id="…"}` directive and a
+`run_command` per step. Show the directive, wait for one yes, then run the steps in order, one
+command per call. For a step marked `input_pending`, put the value from the earlier step's output
+into its input and keep the provider and endpoint as quoted. Use `layout: "compare"` when every
+step does the same job with a different model.
+
 **A chat can carry an allowance.** The user can let a chat spend a small amount without being
 asked each time. When that covers a run, `monid_quote` returns `allowance.covers_this_run: true`:
 state the price in one line, show the directive, and run exactly the quoted input right away. Only

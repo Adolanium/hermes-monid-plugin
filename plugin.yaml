@@ -1,5 +1,5 @@
 name: monid
-version: 0.7.0
+version: 0.8.0
 description: >-
   Connect your agent to third-party tools and APIs (web search and scraping,
   people and company data, social media, media generation, email and phone)
@@ -17,6 +17,7 @@ homepage: https://monid.ai
 tags: [tools, scraping, search, enrichment, media]
 provides_tools:
   - monid_quote   # free: prices a run from Monid's published price; never starts one (tools.py)
+  - monid_plan    # free: prices several runs as one plan the person confirms once
 provides_hooks:
   - pre_tool_call    # spend guard: no paid Monid run without a confirmed quote (guard.py)
   - post_tool_call   # a run that never started gives its confirmation back

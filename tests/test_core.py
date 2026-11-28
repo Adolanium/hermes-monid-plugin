@@ -85,10 +85,34 @@ class Estimates(unittest.TestCase):
         self.assertAlmostEqual(est["max"], 0.00006 + 0.0384)
         self.assertIn("plus $0.00006 per call", est["basis"])
 
+    def test_per_second_video_is_priced_from_its_duration(self):
+        matrix = {"type": "PER_UNIT_MATRIX", "amount": usd(0.1),
+                  "selectors": [{"label": "Resolution", "key": "resolution", "in": "body"}],
+                  "variants": [{"when": {"resolution": "720p"}, "price": {"type": "PER_UNIT", "amount": usd(0.1), "per": 1, "unit": "second"}}]}
+        est = core.estimate(matrix, {"body": {"resolution": "720p", "duration": 5}})
+        self.assertEqual((est["min"], est["max"]), (0.5, 0.5))
+        self.assertIsNone(core.estimate(matrix, {"body": {"resolution": "720p"}})["max"])
+
+    def test_token_priced_tools_have_no_number(self):
+        price = {"type": "TIERED", "amount": usd(0.03),
+                 "default": {"type": "PER_UNIT", "amount": usd(0.03), "per": 1000, "unit": "token"},
+                 "tiers": [{"label": "Input tokens", "selector": {"key": "usage.input", "in": "output"},
+                            "price": {"type": "PER_UNIT", "amount": usd(0.005), "per": 1000, "unit": "token"}}]}
+        est = core.estimate(price, {"body": {"prompt": "x"}})
+        self.assertEqual((est["min"], est["max"], est["exact"]), (None, None, False))
+        self.assertIn("per 1,000 tokens", est["basis"])
+
+    def test_a_tier_chosen_by_the_input_is_the_price(self):
+        price = {"type": "TIERED", "amount": usd(0), "tiers": [
+            {"label": "small", "when": {"model": "small"}, "price": {"type": "PER_CALL", "amount": usd(0.05)}},
+            {"label": "large", "when": {"model": "large"}, "price": {"type": "PER_CALL", "amount": usd(0.15)}}]}
+        est = core.estimate(price, {"body": {"model": "large"}})
+        self.assertEqual((est["min"], est["max"]), (0.15, 0.15))
+
     def test_tiered_has_a_floor_and_no_ceiling(self):
         est = core.estimate(TIERED, {})
         self.assertEqual((est["min"], est["max"], est["exact"]), (0.001, None, False))
-        self.assertIn("crawled page", est["basis"])
+        self.assertIn("crawled page", est["basis"].lower())
 
     def test_unknown_price_type_is_never_called_exact(self):
         est = core.estimate({"type": "SOMETHING_NEW", "amount": usd(0.5)}, {})

@@ -117,6 +117,122 @@ def monid_quote(args: dict, **_kw) -> str:
     }, ensure_ascii=False)
 
 
+def _command(quote: dict) -> str:
+    command = ["monid", "run", "-p", quote["provider"], "-e", quote["endpoint"]]
+    for flag, part in (("-i", "body"), ("--query", "queryParams"), ("--path", "pathParams")):
+        if quote["input"].get(part):
+            command += [flag, json.dumps(quote["input"][part], ensure_ascii=False)]
+    return shlex.join(command + ["-w", "180", "-o", f"monid-{quote['id']}.json"])
+
+
+PLAN_SCHEMA = {
+    "name": "monid_plan",
+    "description": (
+        "Price several Monid runs as ONE plan the person confirms once. Free; it runs nothing. Use it "
+        "when a request needs more than one paid run: the same prompt on several models, or a chain "
+        "where one run feeds the next (find places, then pull reviews for the best one). Show the "
+        "returned `directive` on its own paragraph and wait for the person's yes. For a single run "
+        "use monid_quote."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "description": "A few words naming the plan, e.g. 'Ramen in Kyoto, with reviews'."},
+            "layout": {
+                "type": "string",
+                "enum": ["steps", "compare"],
+                "description": "'steps' for a chain run in order. 'compare' when every step does the same "
+                               "job with a different tool or model, so the results show side by side.",
+            },
+            "steps": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 6,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "What this step does, a few words. For 'compare', the model's name."},
+                        "provider": {"type": "string"},
+                        "endpoint": {"type": "string"},
+                        "input": {
+                            "type": "object",
+                            "description": "The input for this step, as monid inspect reports it. For a step "
+                                           "that needs an earlier step's output, fill in what you know.",
+                            "properties": {"body": {"type": "object"}, "queryParams": {"type": "object"},
+                                           "pathParams": {"type": "object"}},
+                        },
+                        "input_pending": {
+                            "type": "boolean",
+                            "description": "True when part of this step's input comes from an earlier step's "
+                                           "result and is not known yet.",
+                        },
+                        "max_results": {"type": "integer", "minimum": 1},
+                    },
+                    "required": ["provider", "endpoint"],
+                },
+            },
+        },
+        "required": ["steps"],
+    },
+}
+
+
+def monid_plan(args: dict, **_kw) -> str:
+    try:
+        plan = core.create_plan(args.get("steps"), session_id=str(_kw.get("session_id") or "") or None,
+                                layout=str(args.get("layout") or "steps"), title=args.get("title"))
+    except core.MonidError as exc:
+        return json.dumps({
+            "ok": False, "error": exc.message, "code": exc.code,
+            "next": "No plan card is available. Fix the step named in the error, or quote the runs one "
+                    "at a time with monid_quote.",
+        }, ensure_ascii=False)
+
+    try:
+        from hermes_cli.plugin_events import broadcast_plugin_event
+
+        broadcast_plugin_event("monid", "quote.created", {"id": plan["id"]})
+    except Exception:
+        pass
+
+    quotes = plan["quotes"]
+    total = core.plan_total(quotes)
+    allowance = core.get_allowance(plan.get("sessionId"))
+    covered = bool(allowance and total["max"] is not None and total["max"] <= allowance["remaining"] + 1e-9)
+    if covered:
+        step = ("This chat's spending allowance covers the whole plan. Tell the user the steps and the "
+                "total in a line or two, put the directive alone on its own paragraph, then run the "
+                "steps in order right away.")
+    else:
+        step = ("Tell the user the steps and the total in a line or two, then put the directive alone on "
+                "its own paragraph. Run nothing until they say yes in their next message. One yes covers "
+                "every step of this plan, once each, for 20 minutes.")
+    return json.dumps({
+        "ok": True,
+        "plan_id": plan["id"],
+        "total": total,
+        "steps": [{
+            "step": index + 1, "label": quote.get("label"), "provider": quote["provider"],
+            "endpoint": quote["endpoint"],
+            "estimate": {key: quote["estimate"].get(key) for key in ("min", "max", "exact", "basis")},
+            "run_command": _command(quote),
+            "input_pending": bool(quote.get("inputPending")),
+        } for index, quote in enumerate(quotes)],
+        "balance": quotes[0].get("balanceAtQuote"),
+        "directive": f'::monid-plan{{id="{plan["id"]}"}}',
+        "allowance": {"remaining": allowance["remaining"], "covers_this_plan": covered} if allowance else None,
+        "next": step,
+        "run_note": "After the yes, run each step's run_command in the terminal, one command per call, in "
+                    "order. For a step with input_pending, put the value from the earlier step's output "
+                    "file into its -i JSON before running it; keep the provider and endpoint as quoted. "
+                    "A step that fails does not stop you from reporting the others.",
+        "after": "In Hermes Desktop the plan card shows each step's results itself. Do not retype them; "
+                 "give a short takeaway.",
+    }, ensure_ascii=False)
+
+
 def register_tools(ctx) -> None:
+    ctx.register_tool(name=PLAN_SCHEMA["name"], toolset=TOOLSET, schema=PLAN_SCHEMA, handler=monid_plan,
+                      description=PLAN_SCHEMA["description"], emoji="🧾")
     ctx.register_tool(name=QUOTE_SCHEMA["name"], toolset=TOOLSET, schema=QUOTE_SCHEMA, handler=monid_quote,
                       description=QUOTE_SCHEMA["description"], emoji="🧾")

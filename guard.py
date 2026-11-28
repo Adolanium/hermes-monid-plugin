@@ -29,6 +29,7 @@ import time
 from . import core
 
 CONFIRM_WINDOW = 10 * 60   # how long a click on Run stays good for
+PLAN_WINDOW = 20 * 60      # a plan runs its steps one after another, so its yes lasts longer
 RELEASE_WINDOW = 3 * 60    # a run that never started gives its confirmation back within this
 FREE_PROVIDERS = {"sfs"}   # the workspace file store: signing an upload or a download is free
 
@@ -184,14 +185,20 @@ def decide(tool_name: str, args, session_id: str = "") -> dict | None:
     mine.sort(key=lambda q: float(q.get("decidedAt") or q.get("createdAt") or 0), reverse=True)
     if run["exact"]:
         # The MCP tool hands over the input itself, so it has to be the input that was quoted.
-        mine = [q for q in mine if (q.get("input") or {}) == run["input"]] or [dict(q, _input_differs=True) for q in mine]
+        # A plan step whose input comes from an earlier step was quoted before that input existed.
+        # A step quoted with this exact input goes first, so it is not spent on a pending one.
+        same = [q for q in mine if not q.get("inputPending") and (q.get("input") or {}) == run["input"]]
+        pending = [q for q in mine if q.get("inputPending")]
+        mine = ([q for q in same if not q.get("usedAt")] + pending + [q for q in same if q.get("usedAt")]
+                or [dict(q, _input_differs=True) for q in mine])
 
     fresh = [q for q in mine if not q.get("usedAt") and q.get("state") != "dismissed"]
     for quote in fresh:
         if quote.get("_input_differs"):
             return _block("Blocked by the Monid spend guard: this input is not the one that was quoted. "
                           "Call monid_quote for the input you are about to send, and ask again.")
-        if quote.get("state") == "confirmed" and now - float(quote.get("decidedAt") or 0) <= CONFIRM_WINDOW:
+        window = PLAN_WINDOW if quote.get("planId") else CONFIRM_WINDOW
+        if quote.get("state") == "confirmed" and now - float(quote.get("decidedAt") or 0) <= window:
             _use(quote, "card")
             return None
     for quote in fresh:

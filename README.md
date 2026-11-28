@@ -25,6 +25,14 @@ In **Hermes Desktop** the plugin also draws three things:
   back by kind: places with a dot map of where they sit, products with
   pictures and prices, posts, generated images and video, or a sortable
   table. Clicking a finished run in the pane opens its results too.
+- **Plans.** A request that needs several runs (one prompt on several
+  models, or a chain where one run feeds the next) is quoted as one plan with
+  the free `monid_plan` tool: every step, one total, one yes. The card follows
+  each step and shows the results side by side or in order.
+- **A real map.** Places are drawn on street tiles you can drag and zoom,
+  with pins linked to the list and a place card with its photo.
+- **A studio.** On the Monid page, write one prompt, pick two to four image or
+  video models with their prices, and send it to a chat as a plan.
 - **A per-chat allowance.** Under a quote you can let that chat spend up to
   $0.01, $0.05 or $0.25 without asking, for a day. A meter under the composer
   shows what is left. Only a quoted run whose worst-case price fits is let
@@ -67,8 +75,8 @@ third-party marketplace**. Before installing, know that:
   config. You add the key yourself in your own terminal (`monid keys add`);
   the skill never asks you to paste it into chat. The MCP transport uses
   OAuth tokens held by Hermes (`hermes mcp login monid`).
-- **One free tool.** `monid_quote` reads an endpoint's price from Monid and
-  stores a quote under `<hermes home>/plugin-data/monid/quotes/`. It never
+- **Two free tools.** `monid_quote` and `monid_plan` read prices from Monid and
+  store a quote under `<hermes home>/plugin-data/monid/quotes/`. It never
   starts a run.
 - **A local backend for the Desktop surfaces.** `dashboard/plugin_api.py`
   runs `monid balance`, `monid runs list`, `monid runs get`, `monid
@@ -86,6 +94,10 @@ third-party marketplace**. Before installing, know that:
   against a skipped step, not a sandbox. It reads only the tools that can
   start a process (the terminal and code execution), so a terminal command
   that merely contains the words `monid run` is stopped too. To turn it off, disable the plugin.
+- **The map loads street tiles from the web.** Tiles come from
+  OpenStreetMap's tile server (`tile.openstreetmap.org`), so it sees which
+  area you are looking at. Its usage policy allows light use with
+  attribution, which the map shows; heavy use needs another tile source.
 - **Results load pictures from the web.** A result card shows the images and
   video a provider returned by loading their `https` links, so those hosts see
   a request from your machine. Result text is shown as plain text only.
@@ -137,7 +149,7 @@ mcp_servers:
 ```
 plugin.yaml               Hermes native plugin manifest
 __init__.py               register(ctx) — the monid_quote tool and the monid:monid skill
-tools.py                  monid_quote: price a run, store the quote, never run it
+tools.py                  monid_quote and monid_plan: price runs, store quotes, never run them
 guard.py                  Spend guard: no paid run without a confirmed quote or a covering allowance
 results.py                Shapes a run's output for the result card
 core.py                   CLI calls, price estimates and the quote store (shared)

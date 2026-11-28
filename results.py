@@ -110,19 +110,29 @@ def find_list(output, depth: int = 0):
     return best
 
 
-def find_media(output, found: list | None = None, depth: int = 0) -> list[dict]:
+_MEDIA_KEY = re.compile(r"(image|img|photo|picture|thumbnail|video|clip|render|preview)", re.I)
+_VIDEO_KEY = re.compile(r"(video|clip)", re.I)
+_NOT_MEDIA = re.compile(r"\.(glb|gltf|fbx|obj|usdz|stl|zip|json|pdf|mp3|wav)(\?|$)", re.I)
+
+
+def find_media(output, found: list | None = None, depth: int = 0, key: str = "") -> list[dict]:
+    """Pictures and video in an answer: links that end in a media type, and links under a key
+    that names one (a signed link often has no file ending)."""
     found = [] if found is None else found
     if len(found) >= 24 or depth > 6:
         return found
     if isinstance(output, str):
-        if _MEDIA.match(output) and all(m["url"] != output for m in found):
-            found.append({"url": output, "video": bool(_VIDEO.search(output))})
+        link = _https(output)
+        named = bool(_MEDIA_KEY.search(key)) and not _NOT_MEDIA.search(output)
+        if link and (_MEDIA.match(link) or named) and all(m["url"] != link for m in found):
+            found.append({"url": link, "video": bool(_VIDEO.search(link)) or (bool(_VIDEO_KEY.search(key)) and not _MEDIA.match(link))})
     elif isinstance(output, dict):
-        for value in output.values():
-            find_media(value, found, depth + 1)
+        for name, value in output.items():
+            # "url" inside {"image": {"url": ...}} is still a picture.
+            find_media(value, found, depth + 1, str(name) if _MEDIA_KEY.search(str(name)) or name not in ("url", "uri", "src", "link") else key)
     elif isinstance(output, list):
         for value in output[:60]:
-            find_media(value, found, depth + 1)
+            find_media(value, found, depth + 1, key)
     return found
 
 
@@ -143,6 +153,8 @@ def _normalize(item: dict) -> dict:
         "date": _pick(item, _DATE, lambda v: _text(v, 40)),
         "category": _pick(item, ("category", "type", "kind"), lambda v: _text(v, 60)),
     }
+    if item.get("permanentlyClosed") is True or item.get("permanently_closed") is True:
+        row["closed"] = True
     where = _coordinates(item)
     if where:
         row["lat"], row["lng"] = where
@@ -200,7 +212,7 @@ def view(output) -> dict:
         kind = "places"
     elif share("image") >= 0.6 and share("price") >= 0.5:
         kind = "products"
-    elif media and share("title") < 0.5:
+    elif media and share("title") < 0.5 and share("text") < 0.5:
         return {"kind": "media", "media": media, "total": len(media)}
     elif share("text") >= 0.6 and (share("author") >= 0.4 or share("likes") >= 0.4):
         kind = "posts"

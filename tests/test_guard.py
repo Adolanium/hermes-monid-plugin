@@ -249,6 +249,50 @@ class Decisions(unittest.TestCase):
         self.assertAlmostEqual(core.get_allowance("chat-a")["remaining"], 0.05 - 0.0019)
         self.assertEqual(core.spend_by_session(), {"chat-a": 0.0019})
 
+    def plan(self, session=None, pending=False):
+        return core.create_plan([
+            {"label": "find", "provider": "apify", "endpoint": "/apidojo/tweet-scraper", "input": {"body": {"maxItems": 10}}},
+            {"label": "more", "provider": "apify", "endpoint": "/apidojo/tweet-scraper", "input": {"body": {"maxItems": 5}},
+             "input_pending": pending},
+            {"label": "other", "provider": "apify", "endpoint": "/other/tool", "input": {"body": {"maxItems": 2}}},
+        ], session_id=session, title="Posts, then more")
+
+    def test_one_yes_covers_every_step_of_a_plan_once(self):
+        plan = self.plan()
+        self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN))), "approve")   # not confirmed yet
+        core.create_plan  # the approve above spent step one; confirm what is left
+        core.set_plan_state(plan["id"], "confirmed")
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN)))
+        self.assertIsNone(guard.pre_tool_call(*shell("monid run -p apify -e /other/tool -i '{}'")))
+        again = guard.pre_tool_call(*shell(RUN))
+        self.assertEqual(self.action(again), "block")
+
+    def test_a_plan_has_a_total_and_a_state(self):
+        plan = self.plan()
+        view = core.plan_view(plan["id"])
+        self.assertEqual((view["state"], len(view["quotes"]), view["layout"]), ("open", 3, "steps"))
+        self.assertAlmostEqual(view["total"]["max"], 0.00038 * 17)
+        self.assertFalse(view["total"]["exact"])
+        core.set_plan_state(plan["id"], "dismissed")
+        self.assertEqual(core.plan_view(plan["id"])["state"], "dismissed")
+        self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN))), "block")
+
+    def test_a_plan_needs_two_to_six_steps(self):
+        for steps in ([], [{"provider": "apify", "endpoint": "/x"}], [{"provider": "apify", "endpoint": "/x"}] * 7, "nope"):
+            with self.assertRaises(core.MonidError):
+                core.create_plan(steps)
+        self.assertIsNone(core.plan_view("p_000000000000"))
+        with self.assertRaises(core.MonidError):
+            core.plan_view("../x")
+
+    def test_a_step_fed_by_an_earlier_one_may_send_a_new_input(self):
+        plan = self.plan(pending=True)
+        core.set_plan_state(plan["id"], "confirmed")
+        call = {"provider": "apify", "endpoint": "/apidojo/tweet-scraper", "input": {"body": {"maxItems": 10}}}
+        self.assertIsNone(guard.pre_tool_call("mcp__monid__monid_run", call))
+        call["input"] = {"body": {"id": "from-step-one"}}
+        self.assertIsNone(guard.pre_tool_call("mcp__monid__monid_run", call))
+
     def test_allowance_limits(self):
         for bad in (-1, 6, True, "0.05", None):
             with self.assertRaises(core.MonidError):

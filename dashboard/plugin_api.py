@@ -225,3 +225,37 @@ def clear_allowance(body: dict = Body(...)) -> dict:
         return {"ok": True, "error": None}
     except core.MonidError as exc:
         return {"ok": False, "error": exc.as_dict()}
+
+
+@router.get("/plans/{plan_id}")
+def plan(plan_id: str) -> dict:
+    core = _core()
+    try:
+        found = core.plan_view(plan_id)
+    except core.MonidError as exc:
+        return {"plan": None, "error": exc.as_dict()}
+    if found:
+        for quote in found["quotes"]:
+            if quote.get("run"):
+                quote["run"] = _slim(quote["run"])
+    return {"plan": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such plan."}}
+
+
+@router.post("/plans/{plan_id}/state")
+def plan_state(plan_id: str, body: dict = Body(...)) -> dict:
+    core = _core()
+    try:
+        found = core.set_plan_state(plan_id, str(body.get("state") or ""))
+    except core.MonidError as exc:
+        return {"plan": None, "error": exc.as_dict()}
+    return {"plan": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such plan."}}
+
+
+@router.get("/studio/options")
+def studio(kind: str = "image") -> dict:
+    """The generation models the studio can offer for a prompt, each with its price. Free."""
+    core = _core()
+    try:
+        return {"options": core.studio_options(kind), "error": None}
+    except core.MonidError as exc:
+        return {"options": [], "error": exc.as_dict()}

@@ -46,6 +46,14 @@ class Views(unittest.TestCase):
         self.assertEqual(view["kind"], "media")
         self.assertEqual([m["video"] for m in view["media"]], [False, True])
 
+    def test_signed_links_under_a_media_key_are_media(self):
+        view = results.view({"task": "done", "image_urls": ["https://cdn.example/out/abc123?sig=9"],
+                             "model_urls": {"glb": "https://cdn.example/model.glb"}})
+        self.assertEqual((view["kind"], [m["url"] for m in view["media"]]), ("media", ["https://cdn.example/out/abc123?sig=9"]))
+        nested = results.view({"output": {"video": {"url": "https://cdn.example/v/99?token=1"}}})
+        self.assertEqual((nested["kind"], nested["media"][0]["video"]), ("media", True))
+        self.assertEqual(results.view({"docs": {"url": "https://example.com/page"}})["kind"], "facts")
+
     def test_anything_else_is_a_table(self):
         view = results.view({"items": [{"sku": "a1", "stock": 4, "nested": {"x": 1}}, {"sku": "b2", "stock": 0}]})
         self.assertEqual((view["kind"], view["columns"], view["rows"]), ("table", ["sku", "stock"], [["a1", "4"], ["b2", "0"]]))
