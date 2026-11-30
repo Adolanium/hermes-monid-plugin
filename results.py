@@ -119,7 +119,8 @@ def find_media(output, found: list | None = None, depth: int = 0, key: str = "")
     """Pictures and video in an answer: links that end in a media type, and links under a key
     that names one (a signed link often has no file ending)."""
     found = [] if found is None else found
-    if len(found) >= 24 or depth > 6:
+    # Chat-style image models nest the link deep: output.choices[0].message.content[0].image.
+    if len(found) >= 24 or depth > 10:
         return found
     if isinstance(output, str):
         link = _https(output)

@@ -80,5 +80,16 @@ class Views(unittest.TestCase):
         self.assertEqual((len(view["items"]), view["total"], view["truncated"]), (results.MAX_ITEMS, 100, True))
 
 
+class NestedMediaTest(unittest.TestCase):
+    def test_a_picture_inside_a_chat_style_answer_is_found(self):
+        output = {"request_id": "r", "output": {"choices": [{"message": {"role": "assistant", "content": [
+            {"type": "image", "image": "https://files.example.com/1d/7a/picture-without-an-ending?Expires=1"}]},
+            "finish_reason": "stop"}]}, "usage": {"output_image_count": 1}}
+        shown = results.view(output)
+        self.assertEqual(shown["kind"], "media")
+        self.assertEqual(len(shown["media"]), 1)
+        self.assertFalse(shown["media"][0]["video"])
+
+
 if __name__ == "__main__":
     unittest.main()
