@@ -240,6 +240,13 @@ const STATUS = {
 const statusLabel = status => (STATUS[status] || [String(status || 'Unknown')])[0]
 const statusColor = status => (STATUS[status] || [null, 'var(--ui-text-tertiary)'])[1]
 
+/** Monid's word for a tool's health, or nothing when it has none: "unknown" on a card says nothing useful. */
+const healthOf = item => {
+  const status = String(item?.metrics?.status || '').toLowerCase()
+
+  return status && status !== 'unknown' ? item.metrics.status : null
+}
+
 const HEALTH = {
   healthy: 'var(--ui-green)',
   stable: 'var(--ui-green)',
@@ -668,7 +675,7 @@ function QuoteCard({ id, sessionId }) {
   const openEnded = estimate.max == null
   const short = balance != null && typeof estimate.min === 'number' && estimate.min > balance
   const tight = !short && balance != null && worst != null && worst > balance
-  const health = quote.metrics?.status
+  const health = healthOf(quote)
   const rows = inputRows(quote.input)
   const shown = rows.slice(0, 8)
 
@@ -2320,7 +2327,7 @@ function CompareView({ tools, onBack, onOpen }) {
                 'span',
                 {
                   style: { ...S.row, gap: 6, fontSize: 13 },
-                  children: [jsx(Dot, { color: HEALTH[tool.metrics?.status] || 'var(--ui-text-tertiary)' }), tool.metrics?.status || 'unknown']
+                  children: healthOf(tool) ? [jsx(Dot, { color: HEALTH[healthOf(tool)] || 'var(--ui-text-tertiary)' }), healthOf(tool)] : [jsx('span', { style: S.muted, children: 'No data yet' })]
                 },
                 toolKey(tool)
               )
@@ -3205,7 +3212,7 @@ function ToolDetail({ pick, onBack }) {
   const perResult = variant => (variant.price.type === 'PER_RESULT' ? ' / result' : '')
   const selector = (tool.price?.selectors ?? [])[0]
   const selectorField = selector ? fields.find(field => field.key === selector.key) : null
-  const health = tool.metrics?.status
+  const health = healthOf(tool)
   const balance = overview?.wallet?.balance
   const blocked = built.missing.length > 0 || built.bad.length > 0
 
@@ -3336,7 +3343,7 @@ function ToolDetail({ pick, onBack }) {
 }
 
 function ToolCard({ tool, onOpen, picked, onToggle, canPick }) {
-  const health = tool.metrics?.status
+  const health = healthOf(tool)
 
   return jsxs('div', {
     role: 'button',
