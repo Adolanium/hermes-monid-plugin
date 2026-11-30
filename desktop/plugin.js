@@ -378,13 +378,17 @@ const MONID_INK = { dark: 'rgb(255 255 255)', light: 'rgb(0 22 215)' }
 const NAV_ICON = 'monid-astrid'
 const $dark = atom(true)
 
-/** Light text on the page means a dark theme. */
+/**
+ * Light text means a dark theme. The app sets its text colour below the body, so read it from
+ * one of the app's own icons; the body alone answers "dark" in every theme.
+ */
 function readDark() {
-  if (typeof document === 'undefined' || !document.body) {
+  if (typeof document === 'undefined') {
     return true
   }
 
-  const ink = getComputedStyle(document.body).color.match(/\d+/g)
+  const probe = document.querySelector('.codicon') || document.body
+  const ink = probe ? getComputedStyle(probe).color.match(/[\d.]+/g) : null
 
   return ink ? (Number(ink[0]) + Number(ink[1]) + Number(ink[2])) / 3 > 128 : true
 }
@@ -3565,6 +3569,12 @@ function CatalogPage() {
     $catalog.set({ ...$catalog.get(), compare: next })
   }
   const setup = overview?.error && !overview.wallet ? overview.error : null
+  // Anything but the start view: a search typed, running, answered or failed.
+  const searching = Boolean(text.trim()) || results != null || Boolean(catalog.error)
+  const home = () => {
+    setText('')
+    void search('')
+  }
 
   return jsx('div', {
     style: { height: '100%', overflow: 'auto', color: 'var(--ui-text-primary)' },
@@ -3643,6 +3653,7 @@ function CatalogPage() {
             : jsxs('div', {
                 style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 },
                 children: [
+                  searching ? jsx('div', { children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: home, children: '← Back' }) }) : null,
                   jsx(SearchField, {
                     variant: 'box',
                     'aria-label': 'Search Monid tools',
@@ -3650,13 +3661,12 @@ function CatalogPage() {
                     value: text,
                     loading: catalog.loading,
                     onChange: setText,
-                    onClear: () => {
-                      setText('')
-                      void search('')
-                    },
+                    onClear: home,
                     onKeyDown: event => {
                       if (event.key === 'Enter') {
                         void search(text)
+                      } else if (event.key === 'Escape' && searching) {
+                        home()
                       }
                     }
                   }),
