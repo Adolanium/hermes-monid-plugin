@@ -362,19 +362,73 @@ function Pill({ color, children }) {
   })
 }
 
-/** The Monid mark for the chip and the card header: a coin with a slot. */
-function Coin({ size = 13 }) {
-  return jsxs('svg', {
+// ---------------------------------------------------------------------------
+// Monid's own artwork, unaltered, from the brand kit at monid.ai/brand.
+// The kit's rules: one colour per instance, white on dark grounds and Monid Blue on light ones,
+// the mark always after the wordmark, nothing rotated, stretched, outlined or re-typed.
+// These two inks are Monid's, not theme colours, so they are fixed values on purpose.
+// ---------------------------------------------------------------------------
+
+const ASTRID_PATH = 'M68 44.6777L70 0.824707C66.7578 0.282227 63.4268 0 60.0303 0C56.6123 0 53.2617 0.285645 50 0.834473L52 44.6816L10.0078 20.8594C5.7666 25.9844 2.36133 31.8257 0 38.1753L45.001 60L0 83C2.36133 89.3496 5.7666 95.1909 10.0078 100.316L52 75.3184L50 119.166C53.2617 119.714 56.6123 120 60.0303 120C63.4268 120 66.7578 119.718 70 119.175L68 75.3228L109.982 100.509C111.691 98.4463 113.265 96.2671 114.689 93.9854L116.758 90.4019C117.22 89.5332 117.661 88.6514 118.082 87.7578C118.781 86.2705 119.422 84.75 120 83.1992L75 60L120 37.3101C119.104 34.9062 118.06 32.5757 116.876 30.3291L114.556 26.3101C113.167 24.106 111.638 21.9985 109.982 20L68 44.6777Z'
+const LOCKUP_PATHS = [
+  'M430.267 66.9976L431.833 32.646C429.294 32.2211 426.684 32 424.024 32C421.346 32 418.722 32.2238 416.167 32.6537L417.733 67.0006L384.839 48.3398C381.517 52.3544 378.85 56.9301 377 61.904L412.251 79L377 97.0167C378.85 101.991 381.517 106.566 384.839 110.581L417.733 90.9994L416.167 125.346C418.722 125.776 421.346 126 424.024 126C426.684 126 429.294 125.779 431.833 125.354L430.267 91.0028L463.153 110.732C464.492 109.116 465.724 107.409 466.84 105.622L468.46 102.815C468.822 102.134 469.168 101.444 469.498 100.744C470.045 99.5786 470.547 98.3875 471 97.1727L435.75 79L471 61.2262C470.299 59.3432 469.48 57.5176 468.553 55.7578L466.735 52.6095C465.647 50.883 464.45 49.2322 463.153 47.6667L430.267 66.9976Z',
+  'M9.576 126V37.8H19.656L56.322 98.154H49.77L86.436 37.8H96.516V126H82.026V63.252L85.302 64.134L58.086 108.864H48.006L20.79 64.134L24.066 63.252V126H9.576ZM141.472 127.26C135.592 127.26 130.258 125.874 125.47 123.102C120.682 120.246 116.86 116.424 114.004 111.636C111.232 106.848 109.846 101.514 109.846 95.634C109.846 89.754 111.232 84.462 114.004 79.758C116.86 75.054 120.682 71.316 125.47 68.544C130.258 65.688 135.592 64.26 141.472 64.26C147.436 64.26 152.812 65.646 157.6 68.418C162.388 71.19 166.168 74.97 168.94 79.758C171.796 84.462 173.224 89.754 173.224 95.634C173.224 101.514 171.796 106.848 168.94 111.636C166.168 116.424 162.388 120.246 157.6 123.102C152.812 125.874 147.436 127.26 141.472 127.26ZM141.472 113.904C144.916 113.904 147.94 113.148 150.544 111.636C153.232 110.04 155.29 107.856 156.718 105.084C158.23 102.312 158.986 99.162 158.986 95.634C158.986 92.106 158.23 88.998 156.718 86.31C155.206 83.622 153.148 81.522 150.544 80.01C147.94 78.414 144.916 77.616 141.472 77.616C138.112 77.616 135.088 78.414 132.4 80.01C129.796 81.522 127.738 83.622 126.226 86.31C124.798 88.998 124.084 92.106 124.084 95.634C124.084 99.162 124.798 102.312 126.226 105.084C127.738 107.856 129.796 110.04 132.4 111.636C135.088 113.148 138.112 113.904 141.472 113.904ZM226.204 126V91.098C226.204 87.066 224.902 83.748 222.298 81.144C219.778 78.54 216.502 77.238 212.47 77.238C209.782 77.238 207.388 77.826 205.288 79.002C203.188 80.178 201.55 81.816 200.374 83.916C199.198 86.016 198.61 88.41 198.61 91.098L193.192 88.074C193.192 83.454 194.2 79.38 196.216 75.852C198.232 72.24 201.004 69.426 204.532 67.41C208.144 65.31 212.176 64.26 216.628 64.26C221.164 64.26 225.196 65.436 228.724 67.788C232.252 70.056 235.024 73.038 237.04 76.734C239.056 80.346 240.064 84.126 240.064 88.074V126H226.204ZM184.75 126V65.52H198.61V126H184.75ZM254.275 126V65.52H268.135V126H254.275ZM261.205 54.432C258.853 54.432 256.879 53.634 255.283 52.038C253.771 50.442 253.015 48.468 253.015 46.116C253.015 43.764 253.771 41.79 255.283 40.194C256.879 38.598 258.853 37.8 261.205 37.8C263.641 37.8 265.615 38.598 267.127 40.194C268.639 41.79 269.395 43.764 269.395 46.116C269.395 48.468 268.639 50.442 267.127 52.038C265.615 53.634 263.641 54.432 261.205 54.432ZM309.006 127.26C303.546 127.26 298.59 125.874 294.138 123.102C289.77 120.33 286.284 116.592 283.68 111.888C281.16 107.1 279.9 101.766 279.9 95.886C279.9 89.922 281.16 84.588 283.68 79.884C286.284 75.096 289.77 71.316 294.138 68.544C298.59 65.688 303.546 64.26 309.006 64.26C313.626 64.26 317.7 65.268 321.228 67.284C324.84 69.216 327.696 71.904 329.796 75.348C331.896 78.792 332.946 82.698 332.946 87.066V104.454C332.946 108.822 331.896 112.728 329.796 116.172C327.78 119.616 324.966 122.346 321.354 124.362C317.742 126.294 313.626 127.26 309.006 127.26ZM311.274 114.156C314.718 114.156 317.7 113.4 320.22 111.888C322.824 110.292 324.84 108.108 326.268 105.336C327.696 102.564 328.41 99.372 328.41 95.76C328.41 92.148 327.696 88.956 326.268 86.184C324.84 83.412 322.824 81.27 320.22 79.758C317.7 78.162 314.718 77.364 311.274 77.364C307.914 77.364 304.932 78.162 302.328 79.758C299.808 81.27 297.792 83.412 296.28 86.184C294.852 88.956 294.138 92.148 294.138 95.76C294.138 99.372 294.852 102.564 296.28 105.336C297.792 108.108 299.808 110.292 302.328 111.888C304.932 113.4 307.914 114.156 311.274 114.156ZM341.388 126H327.528V109.746L329.922 95.004L327.528 80.388V35.28H341.388V126Z'
+]
+const MONID_INK = { dark: 'rgb(255 255 255)', light: 'rgb(0 22 215)' }
+const NAV_ICON = 'monid-astrid'
+const $dark = atom(true)
+
+/** Light text on the page means a dark theme. */
+function readDark() {
+  if (typeof document === 'undefined' || !document.body) {
+    return true
+  }
+
+  const ink = getComputedStyle(document.body).color.match(/\d+/g)
+
+  return ink ? (Number(ink[0]) + Number(ink[1]) + Number(ink[2])) / 3 > 128 : true
+}
+
+/**
+ * Hermes draws a sidebar row's icon from a built-in icon name, with no way to pass artwork.
+ * This gives our own name a shape: the mark as a mask, in the row's own text colour and at the
+ * optical size of the icons around it, so the row reads as one of the set.
+ */
+function navIconCss() {
+  const art = encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="${ASTRID_PATH}"/></svg>`)
+  const mask = `url("data:image/svg+xml,${art}") center / 76% no-repeat`
+
+  return `.codicon.codicon-${NAV_ICON}::before { content: ""; display: block; width: 1em; height: 1em; background: currentColor; -webkit-mask: ${mask}; mask: ${mask}; }`
+}
+
+/** The Monid mark (the "Astrid"). */
+function Astrid({ size = 13 }) {
+  const dark = useValue($dark)
+
+  return jsx('svg', {
     width: size,
     height: size,
-    viewBox: '0 0 16 16',
-    fill: 'none',
-    stroke: 'currentColor',
-    strokeWidth: 1.5,
-    strokeLinecap: 'round',
-    'aria-hidden': true,
+    viewBox: '0 0 120 120',
+    role: 'img',
+    'aria-label': 'Monid',
     style: { flex: 'none' },
-    children: [jsx('circle', { cx: 8, cy: 8, r: 6.25 }), jsx('path', { d: 'M5.5 10.5V6l2.5 3 2.5-3v4.5' })]
+    children: jsx('path', { d: ASTRID_PATH, fill: dark ? MONID_INK.dark : MONID_INK.light })
+  })
+}
+
+/** The Monid lockup: wordmark, then the mark. The file is cropped to the ink, so the caller leaves the clear space. */
+function Lockup({ height = 18 }) {
+  const dark = useValue($dark)
+  const fill = dark ? MONID_INK.dark : MONID_INK.light
+
+  return jsx('svg', {
+    width: (height * 461.42) / 94,
+    height,
+    viewBox: '9.58 32 461.42 94',
+    role: 'img',
+    'aria-label': 'Monid',
+    style: { flex: 'none', display: 'block' },
+    children: LOCKUP_PATHS.map((d, index) => jsx('path', { d, fill }, index))
   })
 }
 
@@ -591,7 +645,7 @@ function QuoteCard({ id, sessionId }) {
       style: { ...S.card, ...S.pad, ...S.row, ...S.muted },
       children: loaded
         ? [
-            jsx(Coin, {}),
+            jsx(Astrid, {}),
             jsx('span', {
               children:
                 error?.code === 'BACKEND'
@@ -735,7 +789,7 @@ function QuoteCard({ id, sessionId }) {
           jsxs('div', {
             style: S.between,
             children: [
-              jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid quote'] }),
+              jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Astrid, { size: 12 }), 'Monid quote'] }),
               health
                 ? jsxs('span', {
                     style: { ...S.row, gap: 6, fontSize: 11, ...S.soft },
@@ -961,7 +1015,7 @@ function BalanceHeader({ wallet, runs }) {
       jsxs('div', {
         style: S.between,
         children: [
-          jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid balance'] }),
+          jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Astrid, { size: 12 }), 'Monid balance'] }),
           jsxs('span', {
             style: S.row,
             children: [
@@ -1074,7 +1128,7 @@ function WalletChip() {
             color: active || fresh ? 'var(--ui-accent)' : 'var(--ui-text-tertiary)'
           },
           children: [
-            jsx(Coin, { size: 12 }),
+            jsx(Astrid, { size: 12 }),
             jsx('span', { children: needsKey ? 'Monid' : fresh ? `−${money(spend.amount)}` : money(overview.wallet.balance) }),
             active ? jsx('span', { children: `· ${active} running` }) : null
           ]
@@ -1517,7 +1571,8 @@ function Thumb({ src, ratio = '1 / 1', size = null }) {
     loading: 'lazy',
     referrerPolicy: 'no-referrer',
     onError: () => setBroken(true),
-    style: { ...box, objectFit: 'cover', borderRadius: 7, display: 'block', background: tint('var(--ui-text-tertiary)', 10) }
+    // The chat's own styles give every picture a margin; inside a card that leaves gaps between rows.
+    style: { ...box, margin: 0, objectFit: 'cover', borderRadius: 7, display: 'block', background: tint('var(--ui-text-tertiary)', 10) }
   })
 }
 
@@ -1901,7 +1956,7 @@ function ComposerAllowance() {
   return jsxs('div', {
     style: { display: 'inline-flex', alignItems: 'center', gap: 8, padding: '3px 4px', fontSize: 11, color: 'var(--ui-text-tertiary)', fontVariantNumeric: 'tabular-nums' },
     children: [
-      jsx(Coin, { size: 11 }),
+      jsx(Astrid, { size: 11 }),
       jsx(Meter, { value: allowance.remaining, max: allowance.limit, color: low ? 'var(--ui-yellow)' : 'var(--ui-accent)' }),
       jsx('span', { children: `Monid may spend ${money(allowance.remaining)} more here without asking` }),
       jsx(Button, { size: 'xs', variant: 'text', onClick: clear, children: 'Stop' })
@@ -2414,7 +2469,7 @@ function PlanCard({ id, sessionId }) {
     return jsxs('div', {
       style: { ...S.card, ...S.pad, ...S.row, ...S.muted },
       children: loaded
-        ? [jsx(Coin, {}), jsx('span', { children: error?.code === 'BACKEND' ? 'Monid plan: the Monid plugin backend is not enabled in this Hermes.' : 'Monid plan: this plan is no longer available.' })]
+        ? [jsx(Astrid, {}), jsx('span', { children: error?.code === 'BACKEND' ? 'Monid plan: the Monid plugin backend is not enabled in this Hermes.' : 'Monid plan: this plan is no longer available.' })]
         : [jsx(GlyphSpinner, {}), jsx('span', { children: 'Loading the Monid plan…' })]
     })
   }
@@ -2515,7 +2570,7 @@ function PlanCard({ id, sessionId }) {
           jsxs('div', {
             style: S.between,
             children: [
-              jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), compare ? 'Monid plan · side by side' : `Monid plan · ${plan.quotes.length} steps`] }),
+              jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Astrid, { size: 12 }), compare ? 'Monid plan · side by side' : `Monid plan · ${plan.quotes.length} steps`] }),
               jsx('span', { style: { ...S.muted, fontSize: 11 }, children: 'One yes covers every step' })
             ]
           }),
@@ -3522,7 +3577,7 @@ function CatalogPage() {
             jsxs('div', {
               style: { display: 'grid', gap: 4 },
               children: [
-                jsxs('span', { style: { ...S.row, gap: 6, ...S.eyebrow }, children: [jsx(Coin, { size: 12 }), 'Monid'] }),
+                jsx('div', { style: { padding: '2px 0 12px' }, children: jsx(Lockup, { height: 20 }) }),
                 jsxs('div', {
                   style: { ...S.row, gap: 4 },
                   children: [
@@ -3692,7 +3747,21 @@ export default {
     watchUntil = 0
     seenStatus = new Map()
 
+    // The marks on the page and cards follow the theme: white on dark, Monid Blue on light.
+    const navStyle = typeof document !== 'undefined' ? document.createElement('style') : null
+    const paintBrand = () => $dark.set(readDark())
+
+    if (navStyle) {
+      navStyle.textContent = navIconCss()
+      navStyle.setAttribute('data-plugin', ID)
+      document.head.appendChild(navStyle)
+    }
+
+    paintBrand()
+    ctx.setInterval(paintBrand, 2000)
+
     ctx.onDispose(() => {
+      navStyle?.remove()
       rest = null
       os = null
       pet = null
@@ -3793,7 +3862,7 @@ export default {
         id: 'nav',
         area: SIDEBAR_NAV_AREA,
         order: 65,
-        data: { path: PAGE, label: 'Monid', codicon: 'compass' }
+        data: { path: PAGE, label: 'Monid', codicon: NAV_ICON }
       },
       {
         id: 'browse',
