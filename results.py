@@ -219,6 +219,10 @@ def view(output) -> dict:
         kind = "posts"
     elif share("title") >= 0.7 and (share("image") >= 0.6 or share("text") >= 0.6 or share("url") >= 0.6):
         kind = "cards"
+    elif share("image") >= 0.7 and share("title") < 0.5 and share("text") < 0.5:
+        # A list of pictures with nothing to read beside them (a photo search): show the pictures.
+        pictures = [{"url": i["image"], "video": False} for i in items if "image" in i][:24]
+        return {"kind": "media", "media": pictures, "total": total}
     else:
         kind = "table"
 

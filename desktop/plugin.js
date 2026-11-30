@@ -436,8 +436,16 @@ function flowCss() {
 ${delays}
 .monid-sheen { background: linear-gradient(90deg, var(--ui-stroke-secondary) 25%, var(--ui-stroke-primary, var(--ui-text-tertiary)) 50%, var(--ui-stroke-secondary) 75%); background-size: 200% 100%; animation: monid-sheen 1.6s linear infinite; opacity: 0.6; }
 .monid-wire-live { animation: monid-run 700ms linear infinite; }
-.monid-tile-in .monid-media img, .monid-tile-in video.monid-media { max-height: 258px; width: 100%; object-fit: contain !important; background: transparent !important; }
-@media (prefers-reduced-motion: reduce) { .monid-tile-in, .monid-arrive .monid-item, .monid-arrive .monid-pin, .monid-arrive .monid-media, .monid-sheen, .monid-wire-live { animation: none; } }
+.monid-stage .monid-media img, .monid-stage video.monid-media { max-height: calc(clamp(290px, 100vh - 545px, 480px) - 96px); width: 100%; object-fit: contain !important; background: transparent !important; }
+@keyframes monid-ping { 0% { transform: scale(0.4); opacity: 0; } 35% { opacity: 1; } 100% { transform: scale(1.7); opacity: 0; } }
+@keyframes monid-turn { to { transform: rotate(360deg); } }
+@keyframes monid-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes monid-hand { from { opacity: 0; transform: translateX(-46px) scale(0.8); } to { opacity: 1; transform: none; } }
+.monid-ping { animation: monid-ping 1.6s ease-out infinite; }
+.monid-spin { animation: monid-turn 1.1s linear infinite; }
+.monid-wire-in { animation: monid-fade 420ms ease-out both; }
+.monid-chip { animation: monid-hand 620ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) { .monid-tile-in, .monid-arrive .monid-item, .monid-arrive .monid-pin, .monid-arrive .monid-media, .monid-sheen, .monid-wire-live, .monid-wire-in, .monid-chip, .monid-ping, .monid-spin { animation: none; } }
 `
 }
 
@@ -1543,15 +1551,16 @@ function TileMap({ items, active, onActive, height = 260 }) {
   })
 }
 
-function Places({ items, limit }) {
+function Places({ items, limit, stage = 0 }) {
   const [active, setActive] = useState(null)
   const shown = items.slice(0, limit)
   const mapped = shown.filter(item => typeof item.lat === 'number').length
 
   return jsxs('div', {
-    style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 10 },
+    // On the flow's stage the map takes the room and the list sits beside it.
+    style: { display: 'grid', gridTemplateColumns: stage && mapped ? 'minmax(0, 1.45fr) minmax(0, 1fr)' : 'minmax(0, 1fr)', gap: stage ? 16 : 10, alignItems: 'start' },
     children: [
-      mapped ? jsx(TileMap, { items: shown, active, onActive: setActive, height: limit > 5 ? 340 : 260 }) : null,
+      mapped ? jsx(TileMap, { items: shown, active, onActive: setActive, height: stage ? stage - 118 : limit > 5 ? 340 : 260 }) : null,
       jsx('div', {
         style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
         children: shown.map((item, index) =>
@@ -1795,7 +1804,7 @@ function Facts({ facts }) {
 const KIND_LABEL = { places: 'place', products: 'product', posts: 'post', cards: 'result', table: 'row', media: 'file' }
 
 /** A finished run's results. `brief` is the short form the quote card shows before "Show all". */
-function ResultView({ runId, brief = false, bare = false, plain = false }) {
+function ResultView({ runId, brief = false, bare = false, plain = false, stage = 0 }) {
   const [state, setState] = useState({ result: null, error: null, loaded: false })
   const [all, setAll] = useState(!brief)
   const [asTable, setAsTable] = useState(false)
@@ -1842,7 +1851,7 @@ function ResultView({ runId, brief = false, bare = false, plain = false }) {
 
   const view = result.view
   const count = view?.kind === 'media' ? view.media.length : view?.items?.length ?? 0
-  const limit = all ? 40 : view?.kind === 'products' || view?.kind === 'media' ? 4 : 5
+  const limit = all ? 40 : stage ? 6 : view?.kind === 'products' || view?.kind === 'media' ? 4 : 5
   const noun = view?.kind === 'posts' && view.items?.some(item => typeof item.rating === 'number') ? 'review' : KIND_LABEL[view?.kind] || 'result'
   const tabular = view && view.kind !== 'table' && view.kind !== 'media' && view.kind !== 'facts' && view.columns?.length > 0
 
@@ -1879,7 +1888,7 @@ function ResultView({ runId, brief = false, bare = false, plain = false }) {
   } else if (asTable || view.kind === 'table') {
     body = jsx(Table, { columns: view.columns, rows: view.rows, limit })
   } else if (view.kind === 'places') {
-    body = jsx(Places, { items: view.items, limit })
+    body = jsx(Places, { items: view.items, limit, stage })
   } else if (view.kind === 'products') {
     body = jsx(Products, { items: view.items, limit })
   } else if (view.kind === 'media') {
@@ -3598,10 +3607,15 @@ function StartView({ onSearch, onOpen }) {
 // starts until the Run button here is pressed; that click is the yes.
 // ---------------------------------------------------------------------------
 
-const FLOW_START = { ask: '', sid: null, planId: null, phase: 'idle', note: '', brief: '', error: null }
-const FLOW_IDEAS = ['A ramen night in Kyoto, with what people say about the best place', 'Three takes on a poster for a Saturday coffee cart', 'Flights from Tokyo to Osaka next week, and the weather there']
+const FLOW_START = { ask: '', sid: null, planId: null, phase: 'idle', note: '', brief: '', error: null, fresh: 0, notice: '' }
+const FLOW_IDEAS = [
+  'Find the best ramen in Kyoto, read what people say about it, and make the invite for Saturday night',
+  'What are people saying about electric bikes this week, on X and in the news, with a cover picture for the roundup',
+  'Three takes on a poster for a Saturday coffee cart'
+]
 const $flow = atom(FLOW_START)
 let flowSeq = 0
+let flowLive = false // true while this page is listening to its own run
 
 const flowPatch = patch => $flow.set({ ...$flow.get(), ...patch })
 
@@ -3884,9 +3898,11 @@ async function flowPlan(ask, saved = null) {
           ].join('\n')
         : [
         `Plan this with Monid, and stop before anything paid runs: "${text}"`,
-        'Pick 2 to 5 Monid tools with monid discover and monid inspect, which are free.',
+        'Pick 2 to 5 Monid tools with monid discover and monid inspect, which are free. Inspect every tool you pick and give each step every input it requires.',
         'Then call monid_plan once: layout "steps", a short title, and for every step a label of a few words saying what it gets or makes.',
+        'If the request asks for something to be made (a picture, a poster, a clip), make that a step, and let it use what an earlier step found when that helps.',
         'Set input_pending on a step whose input needs an earlier step’s result, and put that step right after the one it needs.',
+        'Leave input_pending off every other step: those run side by side. Chain only where a step really needs what another one found.',
         'Answer with the plan directive alone.'
       ].join('\n'),
       { maxMs: 4 * 60000, onActivity: note => seq === flowSeq && note && flowPatch({ note }) }
@@ -3902,7 +3918,7 @@ async function flowPlan(ask, saved = null) {
       throw new Error(reply.split('\n').find(line => line.trim())?.slice(0, 200) || 'Hermes did not come back with a plan.')
     }
 
-    flowPatch({ sid, planId, phase: 'ready', note: '' })
+    flowPatch({ sid, planId, phase: 'ready', note: '', fresh: Date.now() })
   } catch (error) {
     if (seq === flowSeq) {
       flowPatch({ phase: 'failed', note: '', error: error?.message || 'The plan could not be made.' })
@@ -3923,7 +3939,18 @@ async function flowRun(plan) {
     return
   }
 
-  flowPatch({ phase: 'running', note: 'Starting the first step…', brief: '', error: null })
+  // A step can fail on its input before anything is charged. Hermes then plans again, and that new plan needs its own yes.
+  let replanned = null
+  const stop = host.onEvent(`plugin.${ID}.quote.created`, event => {
+    const id = String(event?.payload?.id ?? event?.id ?? '')
+
+    if (id.startsWith('p_') && id !== plan.id) {
+      replanned = id
+    }
+  })
+
+  flowPatch({ phase: 'running', note: 'Starting the first step…', brief: '', error: null, notice: '' })
+  flowLive = true
 
   try {
     await rest(`/plans/${plan.id}/state`, { method: 'POST', body: { state: 'confirmed' } })
@@ -3932,14 +3959,33 @@ async function flowRun(plan) {
       sid,
       [
         `Yes, run the plan${plan.title ? `: ${plan.title}` : ''} (plan ${plan.id}, ${plan.quotes.length} steps).`,
-        'Run every step with its exact run_command, in order.',
-        'When they are done, answer with a brief only: what was found or made, in 3 to 5 short lines of plain text.',
-        'No table, no prices, no run ids, no directive.'
+        'Run every step with its exact run_command. Start the steps that wait on nothing together, in one go; then the steps that use their results.',
+        'If a step is refused or fails on its input, do not run a changed command: call monid_plan again with the corrected steps, answer with the new plan directive alone, and stop.',
+        'When they are all done, answer with a brief only: what was found or made, in 3 to 5 short lines of plain text.',
+        'No table, no prices, no run ids, no file paths, no directive. Do not mention the plan, the flow, the steps or yourself.'
       ].join('\n'),
       { maxMs: 20 * 60000, onActivity: note => seq === flowSeq && note && flowPatch({ note }) }
     )
 
-    if (seq === flowSeq) {
+    if (seq !== flowSeq) {
+      return
+    }
+
+    replanned = replanned || (reply.match(/\bp_[0-9a-f]{6,}\b/gi) || []).find(id => id !== plan.id) || null
+
+    if (replanned) {
+      flowPatch({ planId: replanned, phase: 'ready', note: '', brief: '', fresh: Date.now(), notice: 'A step’s input had to be corrected, so Hermes planned it again. Press Run to go.' })
+
+      return
+    }
+
+    const after = await rest(`/plans/${plan.id}`).catch(() => null)
+    const quotes = after?.plan?.quotes || []
+    const ran = quotes.filter(quote => quote.run && !isActive(quote.run)).length
+
+    if (quotes.length && ran < quotes.length) {
+      flowPatch({ phase: 'stalled', note: '', brief: '', error: flowBriefLines(reply)[0] || 'Hermes stopped before every step had run.' })
+    } else {
       flowPatch({ phase: 'done', note: '', brief: reply })
     }
   } catch (error) {
@@ -3947,7 +3993,23 @@ async function flowRun(plan) {
       flowPatch({ phase: 'failed', note: '', error: error?.message || 'The run did not finish.' })
     }
   } finally {
+    flowLive = false
+    stop?.()
     flowSave()
+  }
+}
+
+/** The last thing the flow's chat said, for a board that was not listening when it was said. */
+async function flowLastWords(sid) {
+  try {
+    const history = await host.request('session.history', { session_id: sid })
+    const messages = Array.isArray(history?.messages) ? history.messages : Array.isArray(history) ? history : []
+    const last = [...messages].reverse().find(message => /assistant|agent/i.test(String(message?.role ?? message?.type ?? '')))
+    const content = last?.content ?? last?.text ?? ''
+
+    return typeof content === 'string' ? content : Array.isArray(content) ? content.map(part => part?.text ?? '').join('\n') : ''
+  } catch {
+    return ''
   }
 }
 
@@ -3966,8 +4028,8 @@ const flowRule = dark => (dark ? 'color-mix(in srgb, rgb(132 148 255) 16%, trans
 const FLOW_KINDS = [
   ['Video', 'var(--ui-red)', /video|clip|kling|veo|sora|animate/i],
   ['Pictures', 'var(--ui-purple, var(--ui-accent))', /image|picture|poster|photo|art\b|logo|illustration|render|draw/i],
-  ['Places', 'var(--ui-green)', /map|place|local|restaurant|hotel|nearby|venue/i],
   ['Voices', 'var(--ui-orange, var(--ui-yellow))', /review|post|tweet|comment|thread|social|reddit|linkedin|tiktok|instagram|mention/i],
+  ['Places', 'var(--ui-green)', /map|place|local|restaurant|hotel|nearby|venue/i],
   ['Prices', 'var(--ui-yellow)', /price|product|shop|flight|fare|stock|crypto|quote|deal/i],
   ['News', 'var(--ui-cyan, var(--ui-accent))', /news|article|headline|search|serp|web/i]
 ]
@@ -3979,50 +4041,83 @@ function flowKind(quote) {
   return found ? { name: found[0], color: found[1] } : { name: 'Data', color: 'var(--ui-blue, var(--ui-accent))' }
 }
 
-const FLOW = { tileW: 368, tileH: 344, gapX: 92, gapY: 26, askW: 236, askH: 168, pad: 30 }
+const FLOW = { tileW: 300, tileH: 204, gap: 46, chainGap: 136, askW: 216, pad: 28, bus: 26, rowY: 52, beat: 520 }
 
-/** Where everything sits: the ask on the left, one column per link in the chain, the brief last. */
+/** The stage takes what the window can spare, so the stage and the row of steps are on screen together. */
+function useStageHeight() {
+  const fit = () => Math.max(290, Math.min(480, (typeof window === 'undefined' ? 800 : window.innerHeight) - 545))
+  const [height, setHeight] = useState(fit)
+
+  useEffect(() => {
+    const onResize = () => setHeight(fit())
+
+    window.addEventListener('resize', onResize)
+
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  return height
+}
+
+/**
+ * Where everything sits: one row, in the order the steps run. A step that needs nothing from
+ * another hangs off the bus above the row; a step that uses the one before it is joined to it
+ * directly; every step that nobody else uses drops to the bus below, which runs to the brief.
+ */
 function flowLayout(quotes) {
-  const depth = []
-
-  quotes.forEach((quote, index) => {
-    depth.push(index > 0 && quote.inputPending ? depth[index - 1] + 1 : 1)
-  })
-
-  const columns = Math.max(1, ...depth)
-  const rows = Array.from({ length: columns }, (_, column) => quotes.map((_, index) => index).filter(index => depth[index] === column + 1))
-  const tallest = Math.max(1, ...rows.map(row => row.length))
-  const height = FLOW.pad * 2 + tallest * FLOW.tileH + (tallest - 1) * FLOW.gapY
-  const left = column => FLOW.pad + FLOW.askW + FLOW.gapX + column * (FLOW.tileW + FLOW.gapX)
-  const boxes = quotes.map((_, index) => {
-    const column = depth[index] - 1
-    const row = rows[column].indexOf(index)
-    const stack = rows[column].length * FLOW.tileH + (rows[column].length - 1) * FLOW.gapY
-
-    return { x: left(column), y: (height - stack) / 2 + row * (FLOW.tileH + FLOW.gapY), w: FLOW.tileW, h: FLOW.tileH }
-  })
-  const ask = { x: FLOW.pad, y: (height - FLOW.askH) / 2, w: FLOW.askW, h: FLOW.askH }
-  const brief = { x: left(columns), y: (height - FLOW.tileH) / 2, w: FLOW.tileW, h: FLOW.tileH }
   const feeds = quotes.map((quote, index) => (index > 0 && quote.inputPending ? index - 1 : -1))
+  const ask = { x: FLOW.pad, y: FLOW.rowY, w: FLOW.askW, h: FLOW.tileH }
+  let x = ask.x + ask.w
+  const boxes = quotes.map((_, index) => {
+    x += feeds[index] >= 0 ? FLOW.chainGap : index === 0 ? 64 : FLOW.gap
+
+    const box = { x, y: FLOW.rowY, w: FLOW.tileW, h: FLOW.tileH }
+
+    x += FLOW.tileW
+
+    return box
+  })
+  const brief = { x: x + 64, y: FLOW.rowY, w: FLOW.tileW, h: FLOW.tileH }
   const leaves = quotes.map((_, index) => index).filter(index => !feeds.includes(index))
 
-  return { ask, boxes, brief, feeds, leaves, height, width: brief.x + brief.w + FLOW.pad }
+  return { ask, boxes, brief, feeds, leaves, height: FLOW.rowY + FLOW.tileH + FLOW.bus + 26, width: brief.x + brief.w + FLOW.pad }
 }
 
 const flowStatus = (quote, plan) => (quote.run ? (isActive(quote.run) ? 'running' : quote.run.status === 'COMPLETED' ? 'done' : 'failed') : plan.state === 'confirmed' ? 'waiting' : 'queued')
 
-/** A wire from the right edge of one box to the left edge of another, with a pulse while its target works. */
-function FlowWire({ from, to, status, ink, idle }) {
-  const x1 = from.x + from.w
-  const y1 = from.y + from.h / 2
-  const x2 = to.x
-  const y2 = to.y + to.h / 2
-  const bend = Math.max(36, (x2 - x1) / 2)
-  const d = `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`
+/** The three kinds of wire: over the top from the ask, straight across from the step before, under and along to the brief. */
+function flowWirePath(kind, from, to) {
+  const r = 12
+
+  if (kind === 'chain') {
+    const y = from.y + from.h / 2
+
+    return `M ${from.x + from.w} ${y} H ${to.x}`
+  }
+
+  const x1 = from.x + from.w / 2
+  const x2 = to.x + to.w / 2
+
+  if (kind === 'ask') {
+    const top = FLOW.bus
+
+    return `M ${x1} ${from.y} V ${top + r} Q ${x1} ${top} ${x1 + r} ${top} H ${x2 - r} Q ${x2} ${top} ${x2} ${top + r} V ${to.y}`
+  }
+
+  const base = from.y + from.h
+  const low = base + FLOW.bus
+
+  return `M ${x1} ${base} V ${low - r} Q ${x1} ${low} ${x1 + r} ${low} H ${x2 - r} Q ${x2} ${low} ${x2} ${low - r} V ${to.y + to.h}`
+}
+
+function FlowWire({ kind, from, to, status, ink, idle, delay }) {
+  const d = flowWirePath(kind, from, to)
   const live = status === 'running'
   const lit = status === 'done' || live
 
   return jsxs('g', {
+    className: 'monid-wire-in',
+    style: { animationDelay: `${delay}ms` },
     children: [
       jsx('path', {
         d,
@@ -4034,96 +4129,340 @@ function FlowWire({ from, to, status, ink, idle }) {
         className: live ? 'monid-wire-live' : undefined,
         style: { opacity: status === 'failed' ? 0.4 : 1, transition: 'stroke 400ms ease' }
       }),
-      jsx('circle', { cx: x1, cy: y1, r: 4, fill: lit ? ink : idle }),
-      jsx('circle', { cx: x2, cy: y2, r: 4, fill: lit ? ink : idle }),
-      live ? jsx('circle', { r: 6, fill: ink, children: jsx('animateMotion', { dur: '1.15s', repeatCount: 'indefinite', path: d }) }) : null
+      live ? jsx('circle', { r: 6, fill: ink, children: jsx('animateMotion', { dur: kind === 'chain' ? '0.9s' : '1.5s', repeatCount: 'indefinite', path: d }) }) : null
     ]
   })
 }
 
-function FlowTile({ quote, index, plan, box, now, feed, ink }) {
+/** How far through its usual time a run is, as a small ring. */
+function FlowRing({ elapsed, typical, color, size = 16 }) {
+  const r = size / 2 - 2
+  const around = 2 * Math.PI * r
+  const part = typical && elapsed != null ? Math.min(elapsed / typical, 0.96) : 0.28
+
+  return jsxs('svg', {
+    width: size,
+    height: size,
+    viewBox: `0 0 ${size} ${size}`,
+    className: typical ? undefined : 'monid-spin',
+    style: { flex: 'none' },
+    children: [
+      jsx('circle', { cx: size / 2, cy: size / 2, r, fill: 'none', stroke: tint(color, 26), strokeWidth: 2.5 }),
+      jsx('circle', {
+        cx: size / 2,
+        cy: size / 2,
+        r,
+        fill: 'none',
+        stroke: color,
+        strokeWidth: 2.5,
+        strokeLinecap: 'round',
+        strokeDasharray: `${around * part} ${around}`,
+        transform: `rotate(-90 ${size / 2} ${size / 2})`,
+        style: { transition: 'stroke-dasharray 900ms linear' }
+      })
+    ]
+  })
+}
+
+/** What a step is about to bring back, drawn empty: a map with no pins yet, a blank frame, unwritten quotes. */
+function FlowWaiting({ kind, big = false }) {
+  const bar = (width, height = big ? 14 : 10) => jsx('div', { className: 'monid-sheen', style: { height, width: `${width}%`, borderRadius: 6 } }, width)
+  const frame = { height: '100%', minHeight: big ? 180 : 0, borderRadius: big ? 14 : 9, position: 'relative', overflow: 'hidden' }
+
+  if (kind.name === 'Places') {
+    return jsx('div', {
+      style: {
+        ...frame,
+        background: tint(kind.color, 9),
+        backgroundImage: `linear-gradient(90deg, ${tint(kind.color, 16)} 1px, transparent 1px), linear-gradient(0deg, ${tint(kind.color, 16)} 1px, transparent 1px)`,
+        backgroundSize: big ? '44px 44px' : '22px 22px'
+      },
+      children: [
+        [22, 34],
+        [58, 22],
+        [44, 62],
+        [76, 54],
+        [30, 74]
+      ].map(([left, top], index) =>
+        jsx('span', { className: 'monid-ping', style: { position: 'absolute', left: `${left}%`, top: `${top}%`, width: big ? 18 : 10, height: big ? 18 : 10, borderRadius: 99, background: kind.color, animationDelay: `${index * 320}ms` } }, index)
+      )
+    })
+  }
+
+  if (kind.name === 'Pictures' || kind.name === 'Video') {
+    return jsx('div', {
+      style: { ...frame, display: 'grid', placeItems: 'center' },
+      children: jsx('div', {
+        className: 'monid-sheen',
+        style: { height: '100%', aspectRatio: kind.name === 'Video' ? '16 / 9' : '3 / 4', maxWidth: '100%', borderRadius: big ? 12 : 8, boxShadow: `inset 0 0 0 2px ${tint(kind.color, 40)}` }
+      })
+    })
+  }
+
+  if (kind.name === 'Voices') {
+    return jsx('div', {
+      style: { display: 'grid', gap: big ? 18 : 10, alignContent: 'start' },
+      children: [0, 1, 2].map(row =>
+        jsxs(
+          'div',
+          {
+            style: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: 10, alignItems: 'start' },
+            children: [jsx('div', { className: 'monid-sheen', style: { width: big ? 34 : 20, height: big ? 34 : 20, borderRadius: 99 } }), jsx('div', { style: { display: 'grid', gap: 6 }, children: [bar(90 - row * 14), bar(62 - row * 9)] })]
+          },
+          row
+        )
+      )
+    })
+  }
+
+  return jsx('div', { style: { display: 'grid', gap: big ? 14 : 8, alignContent: 'start' }, children: [88, 64, 76, 52].map(width => bar(width)) })
+}
+
+// The top of each finished step's result, for the tiles, the chips on the wires and the last card.
+const $flowTops = atom({})
+
+async function flowTop(runId) {
+  if (!runId || $flowTops.get()[runId]) {
+    return
+  }
+
+  $flowTops.set({ ...$flowTops.get(), [runId]: { loading: true } })
+
+  try {
+    const data = await rest(`/runs/${runId}/result`)
+    const view = data?.result?.view || {}
+    const items = Array.isArray(view.items) ? view.items : []
+    const media = Array.isArray(view.media) ? view.media : []
+    const first = items[0] || {}
+
+    $flowTops.set({
+      ...$flowTops.get(),
+      [runId]: {
+        kind: view.kind || 'facts',
+        count: view.total || items.length || media.length || 0,
+        title: first.title || first.author || '',
+        text: first.text || first.subtitle || '',
+        author: first.author || '',
+        rating: typeof first.rating === 'number' ? first.rating : null,
+        images: items.map(item => item.image).filter(Boolean).slice(0, 3),
+        titles: items.map(item => item.title || item.author).filter(Boolean).slice(0, 4),
+        places: view.kind === 'places',
+        media: media.slice(0, 2)
+      }
+    })
+  } catch {
+    $flowTops.set({ ...$flowTops.get(), [runId]: { kind: 'facts', count: 0, title: '', text: '', images: [], titles: [], media: [], places: false } })
+  }
+}
+
+/** A word or two for what a step handed on: the place it found, or how much it made. */
+function flowHandoff(top) {
+  if (!top || top.loading) {
+    return ''
+  }
+
+  if (top.kind === 'media') {
+    return top.media[0]?.video ? 'the clip' : 'the picture'
+  }
+
+  return top.title || (top.count ? `${top.count} results` : '')
+}
+
+const flowCover = { width: '100%', height: '100%', objectFit: 'cover', display: 'block', margin: 0 }
+
+/** The top of a result, small: what a tile shows once its step is back. */
+function FlowPeek({ top, kind }) {
+  if (!top || top.loading) {
+    return jsx('div', { style: { ...S.row, ...S.muted, fontSize: 12 }, children: [jsx(GlyphSpinner, {}), 'Bringing it in…'] })
+  }
+
+  if (top.kind === 'media' && top.media.length) {
+    const item = top.media[0]
+
+    return jsx('div', {
+      className: 'monid-media',
+      style: { height: '100%', borderRadius: 9, overflow: 'hidden', background: tint(kind.color, 10) },
+      children: item.video ? jsx('video', { src: item.url, muted: true, loop: true, autoPlay: true, playsInline: true, style: flowCover }) : jsx('img', { src: item.url, alt: '', referrerPolicy: 'no-referrer', style: { ...flowCover, objectFit: 'contain' } })
+    })
+  }
+
+  if (top.images.length) {
+    return jsxs('div', {
+      style: { display: 'grid', gridTemplateRows: 'minmax(0, 1fr) auto', gap: 8, height: '100%' },
+      children: [
+        jsx('div', {
+          style: { display: 'grid', gridTemplateColumns: `repeat(${top.images.length}, minmax(0, 1fr))`, gap: 5, minHeight: 0 },
+          children: top.images.map((src, index) => jsx('div', { className: 'monid-item', style: { borderRadius: 8, overflow: 'hidden', minHeight: 0 }, children: jsx('img', { src, alt: '', referrerPolicy: 'no-referrer', style: flowCover }) }, index))
+        }),
+        jsx('div', { dir: 'auto', style: { fontSize: 12, fontWeight: 600, ...S.clip }, children: top.count > 1 ? `${top.title} and ${top.count - 1} more` : top.title })
+      ]
+    })
+  }
+
+  if (top.text && !top.places) {
+    return jsxs('div', {
+      className: 'monid-item',
+      style: { display: 'grid', gap: 6, alignContent: 'start' },
+      children: [
+        jsx('div', { dir: 'auto', style: { fontSize: 12.5, lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: `“${top.text}”` }),
+        top.author ? jsx('div', { dir: 'auto', style: { ...S.muted, fontSize: 11 }, children: top.author }) : null
+      ]
+    })
+  }
+
+  return jsx('div', {
+    style: { display: 'grid', gap: 5, alignContent: 'start' },
+    children: top.titles.length
+      ? top.titles.map((title, index) => jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 12.5, fontWeight: 550, ...S.clip }, children: title }, index))
+      : jsx('div', { style: { ...S.muted, fontSize: 12 }, children: top.count ? `${top.count} results. Open it on the stage.` : 'It came back with nothing to show.' })
+  })
+}
+
+function FlowTile({ quote, index, plan, box, now, ink, delay, top, on, onPick }) {
   const status = flowStatus(quote, plan)
   const kind = flowKind(quote)
-  const estimate = quote.estimate || {}
-  const cost = quote.run && !isActive(quote.run) && typeof quote.run.cost?.value === 'number' ? money(quote.run.cost.value) : $private.get() ? money(0) : priceLabel(estimate)
   const { elapsed } = quote.run ? runTimes(quote.run, now) : { elapsed: null }
+  const typical = quote.metrics?.runTimeMs?.p50 ?? (typeof quote.metrics?.runTimeMs === 'number' ? quote.metrics.runTimeMs : null)
   const state =
     status === 'running'
-      ? { text: elapsed != null ? `Running · ${seconds(elapsed)}` : 'Running', color: ink }
+      ? { text: elapsed != null ? seconds(elapsed) : 'Running', color: ink }
       : status === 'done'
-        ? { text: elapsed != null ? `Done · ${seconds(elapsed)}` : 'Done', color: 'var(--ui-green)' }
+        ? { text: elapsed != null ? seconds(elapsed) : 'Done', color: 'var(--ui-green)' }
         : status === 'failed'
           ? { text: statusLabel(quote.run?.status), color: 'var(--ui-red)' }
-          : status === 'waiting'
-            ? { text: 'Up next', color: 'var(--ui-text-tertiary)' }
-            : { text: 'Ready', color: 'var(--ui-text-tertiary)' }
-  const hasResult = status === 'done' && quote.run.resultCount !== 0
+          : { text: status === 'waiting' ? 'Up next' : 'Ready', color: 'var(--ui-text-tertiary)' }
 
-  return jsxs('div', {
+  return jsxs('button', {
+    type: 'button',
     className: 'monid-tile-in',
+    onClick: onPick,
     style: {
       position: 'absolute',
       left: box.x,
       top: box.y,
       width: box.w,
       height: box.h,
-      animationDelay: `${index * 90}ms`,
+      animationDelay: `${delay}ms`,
       display: 'grid',
       gridTemplateRows: 'auto minmax(0, 1fr)',
+      padding: 0,
+      border: 'none',
+      font: 'inherit',
+      color: 'inherit',
+      textAlign: 'left',
+      cursor: 'pointer',
       borderRadius: 14,
       background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
-      boxShadow: status === 'running' ? `0 0 0 2px ${ink}, 0 10px 30px ${tint(ink, 26)}` : `0 0 0 1px ${tint(kind.color, 34)}, 0 6px 18px ${tint('var(--ui-text-primary)', 7)}`,
+      boxShadow: status === 'running' ? `0 0 0 2px ${ink}, 0 10px 30px ${tint(ink, 28)}` : on ? `0 0 0 2px ${kind.color}, 0 8px 22px ${tint(kind.color, 22)}` : `0 0 0 1px ${tint(kind.color, 34)}, 0 6px 18px ${tint('var(--ui-text-primary)', 7)}`,
       overflow: 'hidden',
       transition: 'box-shadow 300ms ease'
     },
     children: [
       jsxs('div', {
-        style: { padding: '10px 13px 10px', display: 'grid', gap: 3, borderBottom: line, borderTop: `3px solid ${kind.color}`, background: tint(kind.color, 9) },
+        style: { padding: '9px 12px 9px', display: 'grid', gap: 2, borderBottom: line, borderTop: `3px solid ${kind.color}`, background: tint(kind.color, 9) },
         children: [
           jsxs('div', {
             style: S.between,
             children: [
+              jsx('span', { dir: 'auto', style: { fontWeight: 620, fontSize: 13.5, ...S.clip }, children: quote.label || quote.providerName || quote.provider }),
               jsxs('span', {
-                style: { ...S.row, gap: 8, minWidth: 0 },
-                children: [jsx(Monogram, { name: quote.providerName || quote.provider, size: 22 }), jsx('span', { dir: 'auto', style: { fontWeight: 620, fontSize: 14, ...S.clip }, children: quote.label || quote.providerName || quote.provider })]
-              }),
-              jsxs('span', { style: { ...S.row, gap: 6, fontSize: 11, color: state.color, whiteSpace: 'nowrap', ...S.num }, children: [jsx(Dot, { color: state.color }), state.text] })
+                style: { ...S.row, gap: 6, fontSize: 11, color: state.color, whiteSpace: 'nowrap', ...S.num },
+                children: [status === 'running' ? jsx(FlowRing, { elapsed, typical, color: ink }) : jsx(Dot, { color: state.color }), state.text]
+              })
             ]
           }),
           jsxs('div', {
-            style: { ...S.between, ...S.muted, fontSize: 11 },
+            style: { ...S.row, gap: 7, minWidth: 0 },
             children: [
-              jsxs('span', {
-                style: { ...S.row, gap: 7, minWidth: 0 },
-                children: [
-                  jsx('span', { style: { color: kind.color, fontWeight: 650, fontSize: 10, letterSpacing: '0.07em', textTransform: 'uppercase', whiteSpace: 'nowrap' }, children: kind.name }),
-                  jsx('span', { style: { ...S.mono, fontSize: 11, ...S.clip }, children: `${quote.providerName || quote.provider} ${quote.endpoint}` })
-                ]
-              }),
-              jsx('span', { style: { ...S.num, whiteSpace: 'nowrap' }, children: cost })
+              jsx('span', { style: { color: kind.color, fontWeight: 650, fontSize: 10, letterSpacing: '0.07em', textTransform: 'uppercase', whiteSpace: 'nowrap' }, children: kind.name }),
+              jsx('span', { style: { ...S.mono, ...S.muted, fontSize: 10.5, ...S.clip }, children: `${quote.providerName || quote.provider} ${quote.endpoint}` })
             ]
           })
         ]
       }),
-      hasResult
+      jsx('div', {
+        className: status === 'done' ? 'monid-arrive' : undefined,
+        style: { padding: 11, minHeight: 0, overflow: 'hidden' },
+        children:
+          status === 'done'
+            ? jsx(FlowPeek, { top, kind })
+            : status === 'running'
+              ? jsx(FlowWaiting, { kind })
+              : status === 'failed'
+                ? jsx('div', { style: { fontSize: 12, color: 'var(--ui-red)' }, children: 'This step did not finish.' })
+                : jsx('div', { style: { ...S.soft, fontSize: 12, display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: inputSummary(quote.input) || quote.description || 'Waiting for its turn.' })
+      })
+    ]
+  })
+}
+
+const flowBriefLines = brief =>
+  String(brief || '')
+    .replace(/::monid-[a-z]+\{[^}]*\}/g, '')
+    .split(/\n+/)
+    .map(part => part.replace(/\*\*|`|^[-*#>\s]+/g, '').trim())
+    .filter(part => part && !/^MEDIA:|^\/|^[A-Za-z]:\\/.test(part))
+    .slice(0, 6)
+
+/** The last card: the brief beside the best of what each step brought back. */
+function FlowFinale({ flow, plan, tops, ink }) {
+  const cells = plan.quotes
+    .map(quote => ({ quote, top: tops[quote.run?.runId], kind: flowKind(quote) }))
+    .filter(cell => cell.top && !cell.top.loading && (cell.top.media.length || cell.top.images.length || cell.top.text || cell.top.title))
+    .slice(0, 4)
+
+  return jsxs('div', {
+    className: 'monid-arrive',
+    style: { display: 'grid', gridTemplateColumns: cells.length ? 'minmax(0, 1fr) minmax(0, 1.25fr)' : 'minmax(0, 1fr)', gap: 26, height: '100%', minHeight: 0 },
+    children: [
+      jsxs('div', {
+        style: { display: 'grid', alignContent: 'center', gap: 12, minWidth: 0 },
+        children: [
+          jsxs('div', { className: 'monid-item', style: { ...S.row, gap: 7, ...S.eyebrow, color: ink }, children: [jsx(Astrid, { size: 12 }), 'The short version'] }),
+          jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 26, fontWeight: 680, letterSpacing: '-0.025em', lineHeight: 1.12 }, children: plan.title || flow.ask }),
+          ...flowBriefLines(flow.brief).map((part, index) => jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 14, lineHeight: 1.45, color: 'var(--ui-text-secondary)' }, children: part }, index))
+        ]
+      }),
+      cells.length
         ? jsx('div', {
-            className: 'monid-arrive',
-            style: { padding: 11, overflow: 'hidden', WebkitMaskImage: 'linear-gradient(180deg, black 82%, transparent 100%)', maskImage: 'linear-gradient(180deg, black 82%, transparent 100%)' },
-            children: jsx(ResultView, { runId: quote.run.runId, brief: true, bare: true, plain: true })
+            style: { display: 'grid', gridTemplateColumns: cells.length > 1 ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)', gridAutoRows: 'minmax(0, 1fr)', gap: 10, minHeight: 0 },
+            children: cells.map(({ quote, top, kind }, index) => {
+              const picture = top.media[0] && !top.media[0].video ? top.media[0].url : top.images[0]
+              const clip = top.media[0]?.video ? top.media[0].url : null
+
+              return jsxs(
+                'div',
+                {
+                  className: 'monid-item',
+                  style: { position: 'relative', borderRadius: 13, overflow: 'hidden', minHeight: 0, background: tint(kind.color, 10), boxShadow: `inset 0 0 0 1px ${tint(kind.color, 30)}`, gridRow: cells.length === 3 && index === 0 ? 'span 2' : undefined },
+                  children: [
+                    clip
+                      ? jsx('video', { src: clip, muted: true, loop: true, autoPlay: true, playsInline: true, style: flowCover })
+                      : picture
+                        ? jsx('img', { src: picture, alt: '', referrerPolicy: 'no-referrer', style: { ...flowCover, objectFit: top.kind === 'media' ? 'contain' : 'cover' } })
+                        : jsx('div', {
+                            dir: 'auto',
+                            style: { padding: '30px 14px 14px', fontSize: 14, lineHeight: 1.5, fontWeight: top.places ? 600 : 400, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
+                            children: top.places ? top.titles.join('\n') : top.text ? `“${top.text}”` : top.titles.join(' · ')
+                          }),
+                    jsxs('div', {
+                      style: { position: 'absolute', left: 8, top: 8, ...S.row, gap: 6, padding: '2px 8px', borderRadius: 99, fontSize: 10, fontWeight: 650, letterSpacing: '0.06em', textTransform: 'uppercase', color: kind.color, background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))' },
+                      children: [kind.name]
+                    }),
+                    picture && top.kind !== 'media' && top.title
+                      ? jsxs('div', {
+                          dir: 'auto',
+                          style: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: '22px 12px 9px', fontSize: 13, fontWeight: 620, color: MONID_INK.dark, background: 'linear-gradient(0deg, rgb(0 0 0 / 0.72), transparent)' },
+                          children: [top.title, top.rating != null ? `  ★ ${top.rating}` : '']
+                        })
+                      : null
+                  ]
+                },
+                quote.id
+              )
+            })
           })
-        : jsxs('div', {
-            style: { padding: 13, display: 'grid', alignContent: 'start', gap: 9 },
-            children: [
-              status === 'running'
-                ? jsx('div', { style: { display: 'grid', gap: 8 }, children: [88, 64, 76, 52].map(width => jsx('div', { className: 'monid-sheen', style: { height: 12, width: `${width}%`, borderRadius: 6 } }, width)) })
-                : status === 'failed'
-                  ? jsx('div', { style: { fontSize: 12, color: 'var(--ui-red)' }, children: 'This step did not finish.' })
-                  : status === 'done'
-                    ? jsx('div', { style: { ...S.muted, fontSize: 12 }, children: 'It ran, and came back empty.' })
-                    : jsx('div', { style: { ...S.soft, fontSize: 12, display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: inputSummary(quote.input) || quote.description || 'Waiting for its turn.' }),
-              feed >= 0 && status !== 'running' ? jsx('div', { style: { ...S.muted, fontSize: 11 }, children: `Uses what step ${feed + 1} finds.` }) : null
-            ]
-          })
+        : null
     ]
   })
 }
@@ -4131,23 +4470,82 @@ function FlowTile({ quote, index, plan, box, now, feed, ink }) {
 function FlowBoard({ flow }) {
   const [{ plan, error, loaded }] = usePlan(flow.planId)
   const saved = useValue($flows)
+  const tops = useValue($flowTops)
   const dark = useValue($dark)
   const ink = flowInk(dark)
   const idle = flowRule(dark).replace(/1[06]%/, '46%')
   const scroller = useRef(null)
+  const stageH = useStageHeight()
   const working = flow.phase === 'running'
   const now = useNow(working)
   const quotes = plan?.quotes || []
   const layout = flowLayout(quotes)
-  const focus = quotes.findIndex(quote => quote.run && isActive(quote.run))
+  const [pick, setPick] = useState(null)
+  // A plan that has just been made is laid out piece by piece; one opened later is simply there.
+  const [building, setBuilding] = useState(() => Boolean(flow.fresh) && Date.now() - flow.fresh < 4000)
+  const running = quotes.map((quote, index) => (quote.run && isActive(quote.run) ? index : -1)).filter(index => index >= 0)
+  const landed = quotes
+    .map((quote, index) => ({ index, at: quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED' && quote.run.resultCount !== 0 ? Date.parse(quote.run.completedAt || '') || 1 : 0 }))
+    .filter(entry => entry.at)
+    .sort((a, b) => a.at - b.at)
   const finished = quotes.filter(quote => quote.run && !isActive(quote.run)).length
-  const target = flow.phase === 'done' ? quotes.length : focus >= 0 ? focus : working ? finished : -1
+  const target = flow.phase === 'done' ? quotes.length : running.length ? running[0] : working ? Math.min(finished, quotes.length - 1) : -1
+  const delayOf = index => (building ? 350 + index * FLOW.beat : index * 50)
+
+  useEffect(() => {
+    quotes.forEach(quote => quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED' && void flowTop(quote.run.runId))
+  }, [finished, quotes.length])
+
+  // What the page remembers and what the plan says can drift apart, when the app or the plugin
+  // restarts in the middle of a run. The plan is the truth.
+  useEffect(() => {
+    if (!plan || flowLive) {
+      return
+    }
+
+    const confirmed = plan.state === 'confirmed'
+    const allIn = quotes.length > 0 && finished === quotes.length
+
+    if (flow.phase === 'done' && !allIn) {
+      flowPatch({ phase: 'stalled', brief: '', error: flow.error || 'It stopped before every step had run.' })
+    } else if (confirmed && !allIn && (flow.phase === 'ready' || flow.phase === 'stalled') && quotes.some(quote => quote.run && isActive(quote.run))) {
+      flowPatch({ phase: 'running', note: 'Picking the run back up…', error: null })
+    } else if (confirmed && allIn && flow.phase !== 'done') {
+      flowPatch({ phase: 'done', note: '', error: null })
+      void flowLastWords(flow.sid).then(words => words && $flow.get().planId === plan.id && !$flow.get().brief && (flowPatch({ brief: words }), flowSave()))
+    } else if (confirmed && !allIn && flow.phase === 'ready') {
+      flowPatch({ phase: 'stalled', error: 'It stopped before every step had run.' })
+    }
+  }, [Boolean(plan), plan?.state, flow.phase, finished, quotes.length, running.length])
+
+  // A new run starts with the stage on the work, not on whatever was picked before.
+  useEffect(() => setPick(null), [flow.phase])
+
+  // While it is being laid out, the view walks the row; then it comes back to the start.
+  useEffect(() => {
+    const node = scroller.current
+
+    if (!building || !node || !quotes.length) {
+      return undefined
+    }
+
+    const timers = layout.boxes.map((box, index) => window.setTimeout(() => node.scrollTo({ left: Math.max(0, box.x - (node.clientWidth - box.w) / 2), behavior: 'smooth' }), delayOf(index)))
+
+    timers.push(
+      window.setTimeout(() => {
+        node.scrollTo({ left: 0, behavior: 'smooth' })
+        setBuilding(false)
+      }, delayOf(quotes.length) + 700)
+    )
+
+    return () => timers.forEach(timer => window.clearTimeout(timer))
+  }, [building, quotes.length])
 
   // Follow the work: keep the step that is running, and at the end the brief, in view.
   useEffect(() => {
     const node = scroller.current
 
-    if (!node || target < 0) {
+    if (!node || target < 0 || building) {
       return
     }
 
@@ -4171,6 +4569,94 @@ function FlowBoard({ flow }) {
   const label = total.exact ? money(total.max) : total.max == null ? `${money(total.min)} and up` : `${money(total.min)} – ${money(total.max)}`
   const open = plan.state === 'open' && !plan.expired
   const briefStatus = flow.phase === 'done' ? 'done' : working && finished === quotes.length ? 'running' : 'queued'
+  // The stage shows a step you picked; else the end when it is all in; else the newest result; else the step at work.
+  const shown = pick != null ? pick : flow.phase === 'done' ? 'end' : landed.length ? landed[landed.length - 1].index : running.length ? running[0] : null
+  const staged = typeof shown === 'number' ? quotes[shown] : null
+  const stagedKind = staged ? flowKind(staged) : null
+  const stagedStatus = staged ? flowStatus(staged, plan) : null
+  const stageTimes = staged?.run ? runTimes(staged.run, now) : { elapsed: null }
+
+  const stage = jsxs('div', {
+    style: {
+      height: stageH,
+      padding: '16px 20px 18px',
+      display: 'grid',
+      gridTemplateRows: staged ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)',
+      gap: 14,
+      borderRadius: 18,
+      background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
+      boxShadow: shown === 'end' ? `0 0 0 2.5px ${ink}, 0 18px 50px ${tint(ink, 30)}` : staged ? `0 0 0 1.5px ${tint(stagedKind.color, 55)}, 0 14px 40px ${tint(stagedKind.color, 16)}` : `0 0 0 1px ${tint(ink, 30)}`,
+      overflow: 'hidden',
+      transition: 'box-shadow 500ms ease'
+    },
+    children: staged
+      ? [
+          jsxs(
+            'div',
+            {
+              style: S.between,
+              children: [
+                jsxs('span', {
+                  style: { ...S.row, gap: 10, minWidth: 0 },
+                  children: [
+                    jsx('span', { style: { color: stagedKind.color, fontWeight: 650, fontSize: 11, letterSpacing: '0.07em', textTransform: 'uppercase', whiteSpace: 'nowrap' }, children: stagedKind.name }),
+                    jsx('span', { dir: 'auto', style: { fontSize: 18, fontWeight: 650, letterSpacing: '-0.015em', ...S.clip }, children: staged.label || staged.providerName })
+                  ]
+                }),
+                jsxs('span', {
+                  style: { ...S.row, gap: 8, ...S.muted, fontSize: 12, ...S.num, whiteSpace: 'nowrap' },
+                  children: [
+                    stagedStatus === 'running' ? jsx(FlowRing, { elapsed: stageTimes.elapsed, typical: staged.metrics?.runTimeMs?.p50 ?? null, color: ink, size: 18 }) : null,
+                    stagedStatus === 'running' && stageTimes.elapsed != null ? seconds(stageTimes.elapsed) : null,
+                    `Step ${shown + 1} of ${quotes.length}`,
+                    flow.phase === 'done' ? jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setPick('end'), children: 'Back to the short version' }) : null
+                  ]
+                })
+              ]
+            },
+            'head'
+          ),
+          stagedStatus === 'done' && staged.run.resultCount !== 0
+            ? jsx(
+                'div',
+                {
+                  className: 'monid-arrive monid-stage',
+                  style: { minHeight: 0, overflow: 'hidden', WebkitMaskImage: 'linear-gradient(180deg, black 90%, transparent 100%)', maskImage: 'linear-gradient(180deg, black 90%, transparent 100%)' },
+                  children: jsx(ResultView, { runId: staged.run.runId, brief: true, bare: true, plain: true, stage: stageH })
+                },
+                staged.run.runId
+              )
+            : stagedStatus === 'running'
+              ? jsx('div', { style: { minHeight: 0 }, children: jsx(FlowWaiting, { kind: stagedKind, big: true }) }, 'wait')
+              : jsx('div', { style: { ...S.soft, fontSize: 14, alignSelf: 'center' }, children: stagedStatus === 'failed' ? 'This step did not finish.' : stagedStatus === 'done' ? 'It ran, and came back empty.' : inputSummary(staged.input) || 'Waiting for its turn.' }, 'idle')
+        ]
+      : shown === 'end'
+        ? jsx(FlowFinale, { flow, plan, tops, ink })
+        : jsxs('div', {
+            style: { display: 'grid', alignContent: 'center', justifyItems: 'start', gap: 14, maxWidth: 760 },
+            children: [
+              jsxs('div', { style: { ...S.row, gap: 7, ...S.eyebrow, color: ink }, children: [jsx(Astrid, { size: 12 }), working ? 'Starting' : 'Ready when you are'] }),
+              jsx('div', { dir: 'auto', style: { fontSize: 30, fontWeight: 680, letterSpacing: '-0.03em', lineHeight: 1.1 }, children: plan.title || flow.ask }),
+              jsx('div', {
+                style: { ...S.row, flexWrap: 'wrap', gap: 6 },
+                children: quotes.map((quote, index) => {
+                  const kind = flowKind(quote)
+
+                  return jsxs(
+                    'span',
+                    {
+                      className: 'monid-tile-in',
+                      style: { ...S.row, gap: 6, padding: '4px 10px', borderRadius: 99, fontSize: 12, fontWeight: 550, background: tint(kind.color, 12), animationDelay: `${delayOf(index)}ms` },
+                      children: [jsx(Dot, { color: kind.color }), quote.label || kind.name]
+                    },
+                    quote.id
+                  )
+                })
+              }),
+              open && flow.phase === 'ready' ? jsx(Button, { onClick: () => void flowRun(plan), children: `Run all ${quotes.length}` }) : null
+            ]
+          })
+  })
 
   return jsxs('div', {
     style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 },
@@ -4187,6 +4673,10 @@ function FlowBoard({ flow }) {
                 children:
                   flow.phase === 'failed'
                     ? flow.error
+                    : flow.phase === 'stalled'
+                      ? `Stopped with ${finished} of ${quotes.length} run. ${flow.error || ''}`
+                      : flow.notice && flow.phase === 'ready'
+                        ? flow.notice
                     : working
                       ? `${finished} of ${quotes.length} done${flow.note ? ` · ${flow.note}` : ''}`
                       : flow.phase === 'done'
@@ -4202,6 +4692,7 @@ function FlowBoard({ flow }) {
             children: [
               open && flow.phase === 'ready' ? jsx(Button, { size: 'sm', onClick: () => void flowRun(plan), children: `Run all ${quotes.length}` }) : null,
               working ? jsx(GlyphSpinner, {}) : null,
+              flow.phase === 'stalled' || flow.phase === 'failed' ? jsx(Button, { size: 'sm', onClick: () => void flowPlan(flow.ask), children: 'Plan it again' }) : null,
               jsx(Button, { size: 'sm', variant: 'ghost', disabled: isSaved, onClick: () => flowKeep(snapshot), children: isSaved ? 'Saved' : 'Save' }),
               jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => void flowCopy(snapshot), children: 'Share' }),
               jsx(Button, { size: 'sm', variant: 'ghost', onClick: flowReset, children: working ? 'Leave it' : 'New flow' })
@@ -4209,9 +4700,9 @@ function FlowBoard({ flow }) {
           })
         ]
       }),
+      stage,
       jsx('div', {
         ref: scroller,
-        className: 'monid-flow',
         style: {
           overflowX: 'auto',
           overflowY: 'hidden',
@@ -4231,8 +4722,22 @@ function FlowBoard({ flow }) {
                 height: layout.height,
                 style: { position: 'absolute', left: 0, top: 0, pointerEvents: 'none' },
                 children: [
-                  ...quotes.map((quote, index) => jsx(FlowWire, { from: layout.feeds[index] >= 0 ? layout.boxes[layout.feeds[index]] : layout.ask, to: layout.boxes[index], status: flowStatus(quote, plan), ink, idle }, quote.id)),
-                  ...layout.leaves.map(index => jsx(FlowWire, { from: layout.boxes[index], to: layout.brief, status: briefStatus, ink, idle }, `brief-${index}`))
+                  ...quotes.map((quote, index) =>
+                    jsx(
+                      FlowWire,
+                      {
+                        kind: layout.feeds[index] >= 0 ? 'chain' : 'ask',
+                        from: layout.feeds[index] >= 0 ? layout.boxes[layout.feeds[index]] : layout.ask,
+                        to: layout.boxes[index],
+                        status: flowStatus(quote, plan),
+                        ink,
+                        idle,
+                        delay: Math.max(0, delayOf(index) - 180)
+                      },
+                      quote.id
+                    )
+                  ),
+                  ...layout.leaves.map(index => jsx(FlowWire, { kind: 'brief', from: layout.boxes[index], to: layout.brief, status: briefStatus, ink, idle, delay: delayOf(quotes.length) }, `brief-${index}`))
                 ]
               },
               'wires'
@@ -4259,25 +4764,71 @@ function FlowBoard({ flow }) {
                     style: { ...S.row, gap: 7, fontSize: 10, letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 600 },
                     children: [jsx('svg', { width: 13, height: 13, viewBox: '0 0 120 120', 'aria-hidden': true, children: jsx('path', { d: ASTRID_PATH, fill: MONID_INK.dark }) }), jsx('span', { style: { opacity: 0.75 }, children: 'You asked' })]
                   }),
-                  jsx('div', { dir: 'auto', style: { fontSize: 15, fontWeight: 600, lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: flow.ask })
+                  jsx('div', { dir: 'auto', style: { fontSize: 15, fontWeight: 600, lineHeight: 1.3, display: '-webkit-box', WebkitLineClamp: 7, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: flow.ask })
                 ]
               },
               'ask'
             ),
-            ...quotes.map((quote, index) => jsx(FlowTile, { quote, index, plan, box: layout.boxes[index], now, feed: layout.feeds[index], ink }, quote.id)),
+            ...quotes.map((quote, index) =>
+              jsx(FlowTile, { quote, index, plan, box: layout.boxes[index], now, ink, delay: delayOf(index), top: tops[quote.run?.runId], on: shown === index, onPick: () => setPick(index) }, quote.id)
+            ),
+            // What one step hands to the next, riding the wire between them.
+            ...quotes.map((quote, index) => {
+              const feed = layout.feeds[index]
+              const word = feed >= 0 ? flowHandoff(tops[quotes[feed].run?.runId]) : ''
+
+              if (!word) {
+                return null
+              }
+
+              const from = layout.boxes[feed]
+
+              return jsx(
+                'div',
+                {
+                  className: 'monid-chip',
+                  dir: 'auto',
+                  style: {
+                    position: 'absolute',
+                    left: from.x + from.w + 6,
+                    top: from.y + from.h / 2 - 34,
+                    width: FLOW.chainGap - 12,
+                    padding: '3px 8px',
+                    borderRadius: 99,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    textAlign: 'center',
+                    color: MONID_INK.dark,
+                    background: ink,
+                    ...S.clip
+                  },
+                  children: word
+                },
+                `chip-${quote.id}`
+              )
+            }),
             jsxs(
-              'div',
+              'button',
               {
+                type: 'button',
+                className: 'monid-tile-in',
+                onClick: () => flow.phase === 'done' && setPick('end'),
                 style: {
                   position: 'absolute',
                   left: layout.brief.x,
                   top: layout.brief.y,
                   width: layout.brief.w,
                   height: layout.brief.h,
-                  padding: 16,
+                  animationDelay: `${delayOf(quotes.length)}ms`,
+                  padding: 14,
+                  border: 'none',
+                  font: 'inherit',
+                  color: 'inherit',
+                  textAlign: 'left',
+                  cursor: flow.phase === 'done' ? 'pointer' : 'default',
                   display: 'grid',
                   gridTemplateRows: 'auto minmax(0, 1fr)',
-                  gap: 10,
+                  gap: 9,
                   borderRadius: 14,
                   background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
                   boxShadow: flow.phase === 'done' ? `0 0 0 2.5px ${ink}, 0 14px 40px ${tint(ink, 30)}` : `0 0 0 1px ${tint(ink, 40)}`,
@@ -4289,14 +4840,8 @@ function FlowBoard({ flow }) {
                   flow.brief
                     ? jsx('div', {
                         className: 'monid-arrive',
-                        style: { overflow: 'auto', display: 'grid', alignContent: 'start', gap: 8 },
-                        children: flow.brief
-                          .replace(/::monid-[a-z]+\{[^}]*\}/g, '')
-                          .split(/\n+/)
-                          .map(part => part.replace(/\*\*|^[-*#>\s]+/g, '').trim())
-                          .filter(Boolean)
-                          .slice(0, 8)
-                          .map((part, index) => jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 13.5, lineHeight: 1.45 }, children: part }, index))
+                        style: { overflow: 'hidden', display: 'grid', alignContent: 'start', gap: 6 },
+                        children: flowBriefLines(flow.brief).map((part, index) => jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 12, lineHeight: 1.4 }, children: part }, index))
                       })
                     : jsx('div', { style: { ...S.muted, fontSize: 12 }, children: working ? 'Hermes writes this when the last step lands.' : 'A few lines on what all of it found.' })
                 ]
@@ -4509,7 +5054,7 @@ function CatalogPage() {
   return jsx('div', {
     style: { height: '100%', overflow: 'auto', color: 'var(--ui-text-primary)' },
     children: jsxs('div', {
-      style: { maxWidth: catalog.tab === 'flow' ? 1480 : 1080, margin: '0 auto', padding: '28px 28px 56px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 20 },
+      style: { maxWidth: catalog.tab === 'flow' ? 1480 : 1080, margin: '0 auto', padding: catalog.tab === 'flow' ? '18px 28px 28px' : '28px 28px 56px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: catalog.tab === 'flow' ? 14 : 20 },
       children: [
         jsxs('header', {
           style: { ...S.between, alignItems: 'flex-end', flexWrap: 'wrap' },
@@ -4756,6 +5301,7 @@ export default {
       flowSeq += 1
       $flow.set(FLOW_START)
       $flows.set([])
+      $flowTops.set({})
       rest = null
       os = null
       pet = null

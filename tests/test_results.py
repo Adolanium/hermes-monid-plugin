@@ -91,5 +91,16 @@ class NestedMediaTest(unittest.TestCase):
         self.assertFalse(shown["media"][0]["video"])
 
 
+class PhotoSearchTest(unittest.TestCase):
+    def test_rows_that_are_only_pictures_are_shown_as_pictures(self):
+        rows = [{"alt": None, "blurHash": "L98", "color": "#262626", "height": 6000,
+                 "urls": {"regular": f"https://images.example.com/photo-{n}?w=1080"}, "imageUrl": f"https://images.example.com/photo-{n}.jpg"}
+                for n in range(10)]
+        shown = results.view({"data": rows})
+        self.assertEqual(shown["kind"], "media")
+        self.assertEqual(len(shown["media"]), 10)
+        self.assertEqual(shown["total"], 10)
+
+
 if __name__ == "__main__":
     unittest.main()
