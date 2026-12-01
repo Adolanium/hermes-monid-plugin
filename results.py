@@ -113,6 +113,7 @@ def find_list(output, depth: int = 0):
 _MEDIA_KEY = re.compile(r"(image|img|photo|picture|thumbnail|video|clip|render|preview)", re.I)
 _VIDEO_KEY = re.compile(r"(video|clip)", re.I)
 _NOT_MEDIA = re.compile(r"\.(glb|gltf|fbx|obj|usdz|stl|zip|json|pdf|mp3|wav)(\?|$)", re.I)
+_LINK_KEY = re.compile(r"(^|_)(url|uri|src|link|href)$", re.I)
 
 
 def find_media(output, found: list | None = None, depth: int = 0, key: str = "") -> list[dict]:
@@ -128,9 +129,18 @@ def find_media(output, found: list | None = None, depth: int = 0, key: str = "")
         if link and (_MEDIA.match(link) or named) and all(m["url"] != link for m in found):
             found.append({"url": link, "video": bool(_VIDEO.search(link)) or (bool(_VIDEO_KEY.search(key)) and not _MEDIA.match(link))})
     elif isinstance(output, dict):
+        # A file described beside its link: {"download_link": "https://…", "content_type": "image/png"}.
+        kind = str(output.get("content_type") or output.get("mime_type") or "").lower()
+        if kind.startswith(("image/", "video/")):
+            for value in output.values():
+                link = _https(value)
+                if link and len(found) < 24 and all(m["url"] != link for m in found):
+                    found.append({"url": link, "video": kind.startswith("video/")})
+            return found
         for name, value in output.items():
-            # "url" inside {"image": {"url": ...}} is still a picture.
-            find_media(value, found, depth + 1, str(name) if _MEDIA_KEY.search(str(name)) or name not in ("url", "uri", "src", "link") else key)
+            # "url" inside {"image": {"url": ...}} is still a picture, and so is "download_link".
+            carries = _MEDIA_KEY.search(str(name)) or not _LINK_KEY.search(str(name))
+            find_media(value, found, depth + 1, str(name) if carries else key)
     elif isinstance(output, list):
         for value in output[:60]:
             find_media(value, found, depth + 1, key)

@@ -438,6 +438,10 @@ ${delays}
 .monid-sheen { background: linear-gradient(90deg, var(--ui-stroke-secondary) 25%, var(--ui-stroke-primary, var(--ui-text-tertiary)) 50%, var(--ui-stroke-secondary) 75%); background-size: 200% 100%; animation: monid-sheen 1.6s linear infinite; opacity: 0.6; }
 .monid-wire-live { animation: monid-run 700ms linear infinite; }
 .monid-stage .monid-media img, .monid-stage video.monid-media { max-height: calc(clamp(290px, 100vh - 545px, 480px) - 96px); width: 100%; object-fit: contain !important; background: transparent !important; }
+@keyframes monid-spot-in { from { opacity: 0; transform: translateY(40px) scale(0.94); } to { opacity: 1; transform: none; } }
+@keyframes monid-spot-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(34%) scale(0.22); } }
+.monid-spot-in { animation: monid-spot-in 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.monid-spot-out { animation: monid-spot-out 460ms cubic-bezier(0.6, 0, 0.8, 0.2) both; }
 @keyframes monid-ping { 0% { transform: scale(0.4); opacity: 0; } 35% { opacity: 1; } 100% { transform: scale(1.7); opacity: 0; } }
 @keyframes monid-turn { to { transform: rotate(360deg); } }
 @keyframes monid-fade { from { opacity: 0; } to { opacity: 1; } }
@@ -2498,6 +2502,10 @@ function usePlan(id) {
   const [state, setState] = useState({ plan: null, error: null, loaded: false })
 
   useEffect(() => {
+    if (!id) {
+      return undefined
+    }
+
     let live = true
     let timer = null
     const started = Date.now()
@@ -3700,10 +3708,10 @@ function StartView({ onSearch, onOpen }) {
 // starts until the Run button here is pressed; that click is the yes.
 // ---------------------------------------------------------------------------
 
-const FLOW_START = { ask: '', sid: null, planId: null, phase: 'idle', note: '', brief: '', error: null, fresh: 0, notice: '' }
+const FLOW_START = { ask: '', sid: null, planId: null, phase: 'idle', note: '', brief: '', error: null, fresh: 0, notice: '', priorId: null }
 const FLOW_IDEAS = [
   'Find the best ramen in Kyoto, read what people say about it, and make the invite for Saturday night',
-  'What are people saying about electric bikes this week, on X and in the news, with a cover picture for the roundup',
+  'The best specialty coffee shops in Lisbon, what people say about the top one, a poster for a Sunday coffee crawl and a short teaser clip',
   'Three takes on a poster for a Saturday coffee cart'
 ]
 const $flow = atom(FLOW_START)
@@ -3801,11 +3809,11 @@ async function flowCopy(saved) {
 }
 
 function flowSave() {
-  const { ask, sid, planId, phase, brief } = $flow.get()
+  const { ask, sid, planId, phase, brief, priorId } = $flow.get()
 
   try {
     // A flow caught mid-run cannot be picked up again after a restart: keep what it had finished.
-    storage?.set?.('flow', { ask, sid, planId, brief, phase: phase === 'planning' ? 'idle' : phase === 'running' ? 'done' : phase })
+    storage?.set?.('flow', { ask, sid, planId, brief, priorId, phase: phase === 'planning' ? 'idle' : phase === 'running' ? 'done' : phase })
   } catch {
     // Storage is a convenience here.
   }
@@ -3994,6 +4002,7 @@ async function flowPlan(ask, saved = null) {
         'Pick 2 to 5 Monid tools with monid discover and monid inspect, which are free. Inspect every tool you pick and give each step every input it requires.',
         'Then call monid_plan once: layout "steps", a short title, and for every step a label of a few words saying what it gets or makes.',
         'If the request asks for something to be made (a picture, a poster, a clip), make that a step, and let it use what an earlier step found when that helps.',
+        'If it asks for several things to be made (a poster and a short video, say), make each one its own step, side by side. Never add a made thing that was not asked for.',
         'Set input_pending on a step whose input needs an earlier step’s result, and put that step right after the one it needs.',
         'Leave input_pending off every other step: those run side by side. Chain only where a step really needs what another one found.',
         'Answer with the plan directive alone.'
@@ -4022,7 +4031,7 @@ async function flowPlan(ask, saved = null) {
   }
 }
 
-async function flowRun(plan) {
+async function flowRun(plan, retry = 0) {
   const { sid } = $flow.get()
   const seq = flowSeq
 
@@ -4032,7 +4041,7 @@ async function flowRun(plan) {
     return
   }
 
-  // A step can fail on its input before anything is charged. Hermes then plans again, and that new plan needs its own yes.
+  // A step can fail on its input before anything is charged. Hermes then plans what is left again.
   let replanned = null
   const stop = host.onEvent(`plugin.${ID}.quote.created`, event => {
     const id = String(event?.payload?.id ?? event?.id ?? '')
@@ -4052,8 +4061,8 @@ async function flowRun(plan) {
       sid,
       [
         `Yes, run the plan${plan.title ? `: ${plan.title}` : ''} (plan ${plan.id}, ${plan.quotes.length} steps).`,
-        'Run every step with its exact run_command. Start the steps that wait on nothing together, in one go; then the steps that use their results.',
-        'If a step is refused or fails on its input, do not run a changed command: call monid_plan again with the corrected steps, answer with the new plan directive alone, and stop.',
+        'Run every step with its exact run_command. Start every step that waits on nothing at the same time, as separate tool calls in one turn; do not wait for one to finish before starting the next. Then run the steps that use their results.',
+        'If a step is refused or fails on its input, do not run a changed command: call monid_plan again with only the steps that have not finished, corrected, using the same tools; answer with the new plan directive alone, and stop.',
         'When they are all done, answer with a brief only: what was found or made, in 3 to 5 short lines of plain text.',
         'No table, no prices, no run ids, no file paths, no directive. Do not mention the plan, the flow, the steps or yourself.'
       ].join('\n'),
@@ -4067,7 +4076,23 @@ async function flowRun(plan) {
     replanned = replanned || (reply.match(/\bp_[0-9a-f]{6,}\b/gi) || []).find(id => id !== plan.id) || null
 
     if (replanned) {
-      flowPatch({ planId: replanned, phase: 'ready', note: '', brief: '', fresh: Date.now(), notice: 'A step’s input had to be corrected, so Hermes planned it again. Press Run to go.' })
+      const next = (await rest(`/plans/${replanned}`).catch(() => null))?.plan
+      const before = (await rest(`/plans/${plan.id}`).catch(() => null))?.plan || plan
+      const tools = new Set(before.quotes.map(quote => `${quote.provider} ${quote.endpoint}`))
+      const sameTools = Boolean(next) && next.quotes.every(quote => tools.has(`${quote.provider} ${quote.endpoint}`))
+      const cap = before.total?.max
+      const within = Boolean(next) && typeof cap === 'number' && typeof next.total?.max === 'number' && next.total.max <= cap + 1e-9
+      const priorId = $flow.get().priorId || plan.id
+
+      // The yes already given was for these tools at this price. A corrected input for the same
+      // tools, costing no more, is the same request; anything else is asked again.
+      if (sameTools && within && retry < 2) {
+        flowPatch({ planId: replanned, priorId, phase: 'running', note: 'Correcting a step and carrying on…', brief: '' })
+
+        return await flowRun(next, retry + 1)
+      }
+
+      flowPatch({ planId: replanned, priorId, phase: 'ready', note: '', brief: '', fresh: Date.now(), notice: 'Hermes changed the plan, so it needs your yes again. Press Run to go.' })
 
       return
     }
@@ -4080,6 +4105,7 @@ async function flowRun(plan) {
       flowPatch({ phase: 'stalled', note: '', brief: '', error: flowBriefLines(reply)[0] || 'Hermes stopped before every step had run.' })
     } else {
       flowPatch({ phase: 'done', note: '', brief: reply })
+      $spread.set(true)
     }
   } catch (error) {
     if (seq === flowSeq) {
@@ -4108,6 +4134,8 @@ async function flowLastWords(sid) {
 
 function flowReset() {
   flowSeq += 1
+  $spot.set([])
+  $spread.set(false)
   $flow.set(FLOW_START)
   flowSave()
 }
@@ -4312,6 +4340,7 @@ function FlowWaiting({ kind, big = false }) {
 }
 
 // The top of each finished step's result, for the tiles, the chips on the wires and the last card.
+// Kept for as long as the plugin is loaded: a finished run's result does not change.
 const $flowTops = atom({})
 
 async function flowTop(runId) {
@@ -4346,6 +4375,18 @@ async function flowTop(runId) {
   } catch {
     $flowTops.set({ ...$flowTops.get(), [runId]: { kind: 'facts', count: 0, title: '', text: '', images: [], titles: [], media: [], places: false } })
   }
+}
+
+/**
+ * A flow's steps. When a step's input had to be corrected, Hermes makes a new plan for what is
+ * left; the steps the first plan had already finished stay in front of it.
+ */
+function useFlowPlan(flow) {
+  const [{ plan, error, loaded }] = usePlan(flow.planId)
+  const [{ plan: prior }] = usePlan(flow.priorId)
+  const kept = flow.priorId && prior ? prior.quotes.filter(quote => quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED') : []
+
+  return { plan, error, loaded, quotes: plan ? [...kept, ...plan.quotes] : [], settled: !flow.priorId || Boolean(prior) }
 }
 
 /** A word or two for what a step handed on: the place it found, or how much it made. */
@@ -4517,6 +4558,282 @@ function FlowShowcase({ media }) {
   })
 }
 
+// A result that has just landed takes the page for a moment before it settles into its tile.
+const $spot = atom([])
+// The finished flow as one full page, when it is open.
+const $spread = atom(false)
+
+const pageHeight = () => (typeof window === 'undefined' ? 800 : window.innerHeight)
+
+function Spotlight() {
+  const queue = useValue($spot)
+  const tops = useValue($flowTops)
+  const dark = useValue($dark)
+  const [leaving, setLeaving] = useState(false)
+  const [loadedSrc, setLoadedSrc] = useState(null)
+  const item = queue[0]
+  const top = item ? tops[item.runId] : null
+  const still = top && !top.loading && top.kind === 'media' ? top.media.find(other => !other.video)?.url : null
+  const ready = Boolean(top && !top.loading) && (!still || loadedSrc === still)
+
+  // A picture is shown once its file is in, so it never opens on an empty frame.
+  useEffect(() => {
+    if (!still) {
+      return undefined
+    }
+
+    const image = new Image()
+    const done = () => setLoadedSrc(still)
+
+    image.onload = done
+    image.onerror = done
+    image.src = still
+
+    return () => {
+      image.onload = null
+      image.onerror = null
+    }
+  }, [still])
+
+  // A result that never becomes ready must not hold up the ones behind it.
+  useEffect(() => {
+    if (!item || ready) {
+      return undefined
+    }
+
+    const skip = window.setTimeout(() => $spot.set($spot.get().filter(other => other.runId !== item.runId)), 9000)
+
+    return () => window.clearTimeout(skip)
+  }, [item?.runId, ready])
+
+  useEffect(() => {
+    if (!item || !ready) {
+      return undefined
+    }
+
+    setLeaving(false)
+
+    const out = window.setTimeout(() => setLeaving(true), 2700)
+    const next = window.setTimeout(() => $spot.set($spot.get().slice(1)), 3150)
+
+    return () => {
+      window.clearTimeout(out)
+      window.clearTimeout(next)
+    }
+  }, [item?.runId, ready])
+
+  // Nothing is drawn until the result is ready to be seen.
+  if (!item || !ready) {
+    return null
+  }
+
+  const media = ready && top.kind === 'media' && top.media.length ? top.media[0] : null
+
+  return jsx('div', {
+    onClick: () => $spot.set($spot.get().slice(1)),
+    style: { position: 'absolute', inset: 0, zIndex: 40, padding: 26, display: 'grid', background: dark ? 'rgb(8 9 16 / 0.72)' : 'rgb(238 240 251 / 0.82)', backdropFilter: 'blur(6px)' },
+    children: jsxs(
+      'div',
+      {
+        className: leaving ? 'monid-spot-out' : 'monid-spot-in',
+        style: {
+          position: 'relative',
+          minHeight: 0,
+          padding: 22,
+          display: 'grid',
+          gridTemplateRows: 'auto minmax(0, 1fr)',
+          gap: 16,
+          borderRadius: 20,
+          overflow: 'hidden',
+          background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
+          boxShadow: `0 0 0 2px ${tint(item.color, 60)}, 0 30px 90px ${tint(item.color, 30)}`
+        },
+        children: [
+          jsxs(
+            'div',
+            {
+              style: { ...S.row, gap: 12, position: 'relative' },
+              children: [
+                jsx('span', { style: { color: item.color, fontWeight: 650, fontSize: 12, letterSpacing: '0.07em', textTransform: 'uppercase' }, children: item.kind }),
+                jsx('span', { dir: 'auto', style: { fontSize: 24, fontWeight: 680, letterSpacing: '-0.02em', ...S.clip }, children: item.label })
+              ]
+            },
+            'head'
+          ),
+          !ready
+            ? jsx('div', { style: { ...S.row, ...S.muted }, children: [jsx(GlyphSpinner, {}), 'Bringing it in…'] }, 'wait')
+            : media
+              ? jsxs(
+                  'div',
+                  {
+                    style: { position: 'relative', minHeight: 0, display: 'grid', placeItems: 'center', borderRadius: 14, overflow: 'hidden' },
+                    children: [
+                      jsx('img', { src: media.video ? top.media.find(other => !other.video)?.url || '' : media.url, alt: '', 'aria-hidden': true, referrerPolicy: 'no-referrer', style: { position: 'absolute', inset: -40, width: 'calc(100% + 80px)', height: 'calc(100% + 80px)', objectFit: 'cover', filter: 'blur(40px) saturate(1.25)', opacity: 0.6, margin: 0 } }),
+                      media.video
+                        ? jsx('video', { className: 'monid-media', src: media.url, autoPlay: true, muted: true, loop: true, playsInline: true, style: { position: 'relative', maxHeight: '100%', maxWidth: '100%', borderRadius: 12, minHeight: 0 } })
+                        : jsx('img', { className: 'monid-media', src: media.url, alt: '', referrerPolicy: 'no-referrer', style: { position: 'relative', maxHeight: '100%', maxWidth: '100%', minHeight: 0, objectFit: 'contain', borderRadius: 12, margin: 0, boxShadow: '0 20px 60px rgb(0 0 0 / 0.35)' } })
+                    ]
+                  },
+                  'media'
+                )
+              : jsx('div', { className: 'monid-arrive', style: { minHeight: 0, overflow: 'hidden' }, children: jsx(ResultView, { runId: item.runId, brief: true, bare: true, plain: true, stage: Math.max(340, pageHeight() - 190) }) }, 'result')
+        ]
+      },
+      item.runId
+    )
+  })
+}
+
+/** The finished flow as one page: what was made, large, beside what was found and said. */
+function FlowSpread() {
+  const open = useValue($spread)
+  const flow = useValue($flow)
+  const queue = useValue($spot)
+
+  useEffect(() => {
+    if (!open) {
+      return undefined
+    }
+
+    const onKey = event => event.key === 'Escape' && $spread.set(false)
+
+    window.addEventListener('keydown', onKey)
+
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
+
+  return open && flow.planId && flow.brief && !queue.length ? jsx(FlowSpreadPage, { flow }, flow.planId) : null
+}
+
+function FlowSpreadPage({ flow }) {
+  const { plan, quotes, settled } = useFlowPlan(flow)
+  const tops = useValue($flowTops)
+  const dark = useValue($dark)
+  const ink = flowInk(dark)
+  const ran = quotes.filter(quote => quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED')
+  const found = quotes.map(quote => ({ quote, top: tops[quote.run?.runId], kind: flowKind(quote) })).filter(cell => cell.top && !cell.top.loading)
+  const made = found.filter(cell => cell.top.kind === 'media' && cell.top.media.length)
+  const places = found.find(cell => cell.top.images.length && cell.top.kind !== 'media')
+  const said = found.find(cell => cell.top.text && !cell.top.places)
+  const hero = made[0]?.top.media[0]
+  const extras = made.flatMap(cell => cell.top.media).filter(item => item !== hero).slice(0, 2)
+
+  useEffect(() => {
+    ran.forEach(quote => void flowTop(quote.run.runId))
+  }, [ran.length])
+
+  // Wait for every piece, so the page opens once, whole.
+  if (!plan || !settled || ran.some(quote => !tops[quote.run.runId] || tops[quote.run.runId].loading)) {
+    return null
+  }
+
+  return jsx('div', {
+    onClick: () => $spread.set(false),
+    style: { position: 'absolute', inset: 0, zIndex: 30, padding: 26, display: 'grid', background: dark ? 'rgb(8 9 16 / 0.8)' : 'rgb(238 240 251 / 0.9)', backdropFilter: 'blur(8px)' },
+    children: jsxs('div', {
+      className: 'monid-spot-in monid-arrive',
+      onClick: event => event.stopPropagation(),
+      style: {
+        position: 'relative',
+        minHeight: 0,
+        display: 'grid',
+        gridTemplateColumns: hero ? 'minmax(0, 0.95fr) minmax(0, 1.25fr)' : 'minmax(0, 1fr)',
+        borderRadius: 22,
+        overflow: 'hidden',
+        background: 'var(--ui-bg-elevated, var(--ui-widget-surface-background))',
+        boxShadow: `0 0 0 2.5px ${ink}, 0 34px 100px ${tint(ink, 34)}`
+      },
+      children: [
+        hero
+          ? jsxs(
+              'div',
+              {
+                style: { position: 'relative', minHeight: 0, display: 'grid', placeItems: 'center', padding: 26, overflow: 'hidden' },
+                children: [
+                  jsx('img', { src: (made[0].top.media.find(item => !item.video) || hero).url, alt: '', 'aria-hidden': true, referrerPolicy: 'no-referrer', style: { position: 'absolute', inset: -50, width: 'calc(100% + 100px)', height: 'calc(100% + 100px)', objectFit: 'cover', filter: 'blur(44px) saturate(1.3)', opacity: 0.7, margin: 0 } }),
+                  hero.video
+                    ? jsx('video', { className: 'monid-media', src: hero.url, autoPlay: true, muted: true, loop: true, playsInline: true, controls: true, style: { position: 'relative', maxHeight: '100%', maxWidth: '100%', minHeight: 0, borderRadius: 12 } })
+                    : jsx(Zoomable, {
+                        src: hero.url,
+                        style: { minHeight: 0, height: '100%', display: 'grid', placeItems: 'center' },
+                        children: jsx('img', { className: 'monid-media', src: hero.url, alt: '', referrerPolicy: 'no-referrer', style: { maxHeight: '100%', maxWidth: '100%', minHeight: 0, objectFit: 'contain', borderRadius: 12, margin: 0, boxShadow: '0 24px 70px rgb(0 0 0 / 0.4)' } })
+                      })
+                ]
+              },
+              'hero'
+            )
+          : null,
+        jsxs(
+          'div',
+          {
+            style: { minHeight: 0, overflow: 'hidden', padding: '30px 34px', display: 'grid', alignContent: 'center', gap: 18 },
+            children: [
+              jsxs('div', { className: 'monid-item', style: { ...S.between }, children: [jsx(Lockup, { height: 18 }), jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => $spread.set(false), children: 'Close' })] }),
+              jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 40, fontWeight: 700, letterSpacing: '-0.035em', lineHeight: 1.05 }, children: plan?.title || flow.ask }),
+              jsx('div', {
+                className: 'monid-item',
+                style: { display: 'grid', gap: 7 },
+                children: flowBriefLines(flow.brief)
+                  .slice(0, 3)
+                  .map((part, index) => jsx('div', { dir: 'auto', style: { fontSize: 15, lineHeight: 1.45, color: 'var(--ui-text-secondary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: part }, index))
+              }),
+              places
+                ? jsxs('div', {
+                    className: 'monid-item',
+                    style: { display: 'grid', gap: 8 },
+                    children: [
+                      jsx('div', { style: { ...S.eyebrow, color: places.kind.color }, children: places.quote.label || 'Found' }),
+                      jsx('div', {
+                        style: { display: 'grid', gridTemplateColumns: `repeat(${places.top.images.length}, minmax(0, 1fr))`, gap: 8, height: 132 },
+                        children: places.top.images.map((src, index) =>
+                          jsxs(
+                            'div',
+                            {
+                              style: { position: 'relative', borderRadius: 11, overflow: 'hidden', minHeight: 0 },
+                              children: [
+                                jsx(Zoomable, { src, style: { height: '100%' } }),
+                                places.top.titles[index]
+                                  ? jsx('div', { dir: 'auto', style: { position: 'absolute', left: 0, right: 0, bottom: 0, padding: '20px 9px 7px', fontSize: 12, fontWeight: 620, color: MONID_INK.dark, background: 'linear-gradient(0deg, rgb(0 0 0 / 0.75), transparent)', pointerEvents: 'none', ...S.clip }, children: places.top.titles[index] })
+                                  : null
+                              ]
+                            },
+                            index
+                          )
+                        )
+                      })
+                    ]
+                  })
+                : null,
+              said
+                ? jsxs('div', {
+                    className: 'monid-item',
+                    style: { padding: '14px 16px', borderRadius: 12, background: tint(said.kind.color, 10), display: 'grid', gap: 6 },
+                    children: [
+                      jsx('div', { dir: 'auto', style: { fontSize: 15, lineHeight: 1.45, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: `“${said.top.text}”` }),
+                      said.top.author ? jsx('div', { dir: 'auto', style: { ...S.muted, fontSize: 12 }, children: said.top.author }) : null
+                    ]
+                  })
+                : null,
+              extras.length
+                ? jsx('div', {
+                    className: 'monid-item',
+                    style: { display: 'grid', gridTemplateColumns: `repeat(${extras.length}, minmax(0, 1fr))`, gridTemplateRows: 'minmax(0, 1fr)', gap: 8, height: 190, overflow: 'hidden' },
+                    children: extras.map((item, index) =>
+                      item.video
+                        ? jsx('video', { src: item.url, autoPlay: true, muted: true, loop: true, playsInline: true, style: { width: '100%', height: '100%', minHeight: 0, objectFit: 'cover', borderRadius: 11, display: 'block' } }, index)
+                        : jsx(Zoomable, { src: item.url, style: { borderRadius: 11, overflow: 'hidden', minHeight: 0 } }, index)
+                    )
+                  })
+                : null
+            ]
+          },
+          'side'
+        )
+      ]
+    })
+  })
+}
+
 const flowBriefLines = brief =>
   String(brief || '')
     .replace(/::monid-[a-z]+\{[^}]*\}/g, '')
@@ -4589,7 +4906,7 @@ function FlowFinale({ flow, plan, tops, ink }) {
 }
 
 function FlowBoard({ flow }) {
-  const [{ plan, error, loaded }] = usePlan(flow.planId)
+  const { plan, error, loaded, quotes } = useFlowPlan(flow)
   const saved = useValue($flows)
   const tops = useValue($flowTops)
   const dark = useValue($dark)
@@ -4599,7 +4916,6 @@ function FlowBoard({ flow }) {
   const stageH = useStageHeight()
   const working = flow.phase === 'running'
   const now = useNow(working)
-  const quotes = plan?.quotes || []
   const layout = flowLayout(quotes)
   const [pick, setPick] = useState(null)
   // A plan that has just been made is laid out piece by piece; one opened later is simply there.
@@ -4616,6 +4932,39 @@ function FlowBoard({ flow }) {
   useEffect(() => {
     quotes.forEach(quote => quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED' && void flowTop(quote.run.runId))
   }, [finished, quotes.length])
+
+  // A result that lands while you watch takes the page for a moment. One that was already there does not.
+  const shownRuns = useRef(null)
+
+  useEffect(() => {
+    const ids = landed.map(entry => quotes[entry.index].run.runId)
+
+    if (shownRuns.current == null) {
+      shownRuns.current = new Set(plan ? ids : [])
+
+      if (!plan) {
+        shownRuns.current = null
+      }
+
+      return
+    }
+
+    const fresh = ids.filter(id => !shownRuns.current.has(id))
+
+    fresh.forEach(id => shownRuns.current.add(id))
+
+    if (fresh.length && flowLive) {
+      $spot.set([
+        ...$spot.get(),
+        ...fresh.map(id => {
+          const quote = quotes.find(other => other.run?.runId === id)
+          const kind = flowKind(quote)
+
+          return { runId: id, label: quote.label || quote.providerName, kind: kind.name, color: kind.color }
+        })
+      ])
+    }
+  }, [landed.length, Boolean(plan)])
 
   // What the page remembers and what the plan says can drift apart, when the app or the plugin
   // restarts in the middle of a run. The plan is the truth.
@@ -4684,7 +5033,7 @@ function FlowBoard({ flow }) {
     })
   }
 
-  const snapshot = flowOf(plan, flow.ask)
+  const snapshot = flowOf({ ...plan, quotes }, flow.ask)
   const isSaved = !snapshot || saved.some(other => flowKey(other) === flowKey(snapshot))
   const total = plan.total || {}
   const label = total.exact ? money(total.max) : total.max == null ? `${money(total.min)} and up` : `${money(total.min)} – ${money(total.max)}`
@@ -4817,6 +5166,7 @@ function FlowBoard({ flow }) {
             children: [
               open && flow.phase === 'ready' ? jsx(Button, { size: 'sm', onClick: () => void flowRun(plan), children: `Run all ${quotes.length}` }) : null,
               working ? jsx(GlyphSpinner, {}) : null,
+              flow.phase === 'done' && flow.brief ? jsx(Button, { size: 'sm', onClick: () => $spread.set(true), children: 'Open the spread' }) : null,
               flow.phase === 'stalled' || flow.phase === 'failed' ? jsx(Button, { size: 'sm', onClick: () => void flowPlan(flow.ask), children: 'Plan it again' }) : null,
               jsx(Button, { size: 'sm', variant: 'ghost', disabled: isSaved, onClick: () => flowKeep(snapshot), children: isSaved ? 'Saved' : 'Save' }),
               jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => void flowCopy(snapshot), children: 'Share' }),
@@ -4937,7 +5287,12 @@ function FlowBoard({ flow }) {
               {
                 type: 'button',
                 className: 'monid-tile-in',
-                onClick: () => flow.phase === 'done' && setPick('end'),
+                onClick: () => {
+                  if (flow.phase === 'done') {
+                    setPick('end')
+                    $spread.set(true)
+                  }
+                },
                 style: {
                   position: 'absolute',
                   left: layout.brief.x,
@@ -5180,6 +5535,8 @@ function CatalogPage() {
     style: { position: 'relative', height: '100%', overflow: 'hidden', color: 'var(--ui-text-primary)' },
     children: [
       jsx(Viewer, {}, 'viewer'),
+      jsx(Spotlight, {}, 'spot'),
+      jsx(FlowSpread, {}, 'spread'),
       jsx('div', {
     style: { height: '100%', overflow: 'auto' },
     children: jsxs('div', {

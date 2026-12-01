@@ -102,5 +102,19 @@ class PhotoSearchTest(unittest.TestCase):
         self.assertEqual(shown["total"], 10)
 
 
+class DescribedFileTest(unittest.TestCase):
+    def test_a_link_beside_its_content_type_is_a_picture(self):
+        output = {"created": 1, "size": "1024x1536", "usage": {"total_tokens": 10},
+                  "image": {"download_link": "https://files.example.com/Tr5v41r6_UtB", "content_type": "image/png",
+                            "link_expires_at": "2026-12-01T07:25:35.000Z"}}
+        shown = results.view(output)
+        self.assertEqual(shown["kind"], "media")
+        self.assertEqual(shown["media"], [{"url": "https://files.example.com/Tr5v41r6_UtB", "video": False}])
+
+    def test_a_sound_file_is_not_shown_as_a_picture(self):
+        output = {"audio": {"download_link": "https://files.example.com/abc", "content_type": "audio/mpeg"}}
+        self.assertNotEqual(results.view(output)["kind"], "media")
+
+
 if __name__ == "__main__":
     unittest.main()
