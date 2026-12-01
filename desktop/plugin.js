@@ -164,7 +164,8 @@ function mentionsMonid(payload) {
 // Formatting
 // ---------------------------------------------------------------------------
 
-// For a screen share or a recording: every amount is drawn as dots. Runs still ask first.
+// For a screen share or a recording: amounts are drawn as dots, and where a line would be only
+// a price or a run time it is left out. Runs still ask first.
 const $private = atom(false)
 
 function money(value) {
@@ -1657,6 +1658,97 @@ function Products({ items, limit }) {
   })
 }
 
+// The picture that is open, if one is. The viewer itself is drawn once, at the top of the Monid
+// page: drawn where the picture sits, it would be clipped by the card around it.
+const $viewer = atom(null)
+let viewerHosts = 0
+
+/** A picture you can open. Click it and it fills the page; in a chat, where there is no page, it opens the file. */
+function Zoomable({ src, fit = 'cover', style, children }) {
+  return jsx('div', {
+    style: { position: 'relative', cursor: 'zoom-in', ...style },
+    onClick: event => {
+      event.stopPropagation()
+
+      if (viewerHosts > 0) {
+        $viewer.set(src)
+      } else {
+        openLink(src)
+      }
+    },
+    children: children || jsx('img', { src, alt: '', referrerPolicy: 'no-referrer', style: { width: '100%', height: '100%', objectFit: fit, display: 'block', margin: 0 } })
+  })
+}
+
+/** The open picture, over the whole page. Click it to look closer and move the pointer to look around; Escape or a click beside it closes. */
+function Viewer() {
+  const src = useValue($viewer)
+  const [close, setClose] = useState(false)
+  const [at, setAt] = useState({ x: 50, y: 50 })
+
+  useEffect(() => {
+    viewerHosts += 1
+
+    return () => {
+      viewerHosts -= 1
+      $viewer.set(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    setClose(false)
+
+    if (!src) {
+      return undefined
+    }
+
+    const onKey = event => event.key === 'Escape' && $viewer.set(null)
+
+    window.addEventListener('keydown', onKey)
+
+    return () => window.removeEventListener('keydown', onKey)
+  }, [src])
+
+  if (!src) {
+    return null
+  }
+
+  const point = event => {
+    const box = event.currentTarget.getBoundingClientRect()
+
+    setAt({ x: ((event.clientX - box.left) / box.width) * 100, y: ((event.clientY - box.top) / box.height) * 100 })
+  }
+
+  return jsx('div', {
+    className: 'monid-viewer',
+    onClick: () => $viewer.set(null),
+    style: { position: 'absolute', inset: 0, zIndex: 50, display: 'grid', placeItems: 'center', padding: 28, overflow: 'hidden', background: 'rgb(8 9 16 / 0.88)', cursor: 'zoom-out' },
+    children: jsx('img', {
+      src,
+      alt: '',
+      referrerPolicy: 'no-referrer',
+      onMouseMove: close ? undefined : point,
+      onClick: event => {
+        event.stopPropagation()
+        point(event)
+        setClose(!close)
+      },
+      style: {
+        maxWidth: '100%',
+        maxHeight: '100%',
+        minHeight: 0,
+        margin: 0,
+        borderRadius: 10,
+        boxShadow: '0 30px 90px rgb(0 0 0 / 0.6)',
+        cursor: close ? 'zoom-out' : 'zoom-in',
+        transformOrigin: `${at.x}% ${at.y}%`,
+        transform: close ? 'scale(2.4)' : 'none',
+        transition: 'transform 420ms cubic-bezier(0.2, 0.8, 0.2, 1)'
+      }
+    })
+  })
+}
+
 function Media({ media, limit, wide = false }) {
   return jsx('div', {
     // One file gets the card's width: a single image or clip is the whole result.
@@ -1664,7 +1756,7 @@ function Media({ media, limit, wide = false }) {
     children: media.slice(0, limit).map((item, index) =>
       item.video
         ? jsx('video', { className: 'monid-media', src: item.url, controls: true, preload: 'metadata', style: { width: '100%', borderRadius: 8, display: 'block' } }, index)
-        : jsx('div', { className: 'monid-media', onClick: () => openLink(item.url), style: { cursor: 'pointer' }, children: jsx(Thumb, { src: item.url, ratio: 'auto' }) }, index)
+        : jsx(Zoomable, { src: item.url, children: jsx('div', { className: 'monid-media', children: jsx(Thumb, { src: item.url, ratio: 'auto' }) }) }, index)
     )
   })
 }
@@ -2164,7 +2256,8 @@ function SpendStrip() {
     void loadSpend()
   }, [])
 
-  if (!spend || !spend.runs) {
+  // A chart of spending is nothing but amounts, so with amounts hidden it is left out.
+  if (!spend || !spend.runs || $private.get()) {
     return null
   }
 
@@ -2759,7 +2852,7 @@ function StudioOption({ option, picked, disabled, onToggle }) {
         ]
       }),
       jsx('div', { style: { ...S.muted, fontSize: 11, ...S.clip }, children: option.providerName }),
-      jsxs('div', {
+      $private.get() ? null : jsxs('div', {
         style: { ...S.between, ...S.num, fontSize: 12 },
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: usage ? 'Billed on use' : priceLabel(estimate) }),
@@ -3437,7 +3530,7 @@ function ToolCard({ tool, onOpen, picked, onToggle, canPick }) {
         style: { ...S.muted, fontSize: 12, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden', minHeight: '3.9em' },
         children: tool.description
       }),
-      jsxs('div', {
+      $private.get() ? null : jsxs('div', {
         style: { ...S.between, ...S.num, fontSize: 12, paddingTop: 2 },
         children: [
           jsx('span', { style: { fontWeight: 600 }, children: shortPrice(tool) }),
@@ -3506,7 +3599,7 @@ function RecentCard({ tool, onOpen }) {
       jsxs('div', {
         style: { ...S.between, fontSize: 11, ...S.muted, ...S.num },
         children: [
-          jsx('span', { children: `${tool.runs} run${tool.runs === 1 ? '' : 's'} · ${money(tool.spent)} spent` }),
+          jsx('span', { children: $private.get() ? `${tool.runs} run${tool.runs === 1 ? '' : 's'}` : `${tool.runs} run${tool.runs === 1 ? '' : 's'} · ${money(tool.spent)} spent` }),
           jsx('span', { children: ago(tool.lastAt) })
         ]
       }),
@@ -4247,7 +4340,7 @@ async function flowTop(runId) {
         images: items.map(item => item.image).filter(Boolean).slice(0, 3),
         titles: items.map(item => item.title || item.author).filter(Boolean).slice(0, 4),
         places: view.kind === 'places',
-        media: media.slice(0, 2)
+        media: media.slice(0, 5)
       }
     })
   } catch {
@@ -4325,9 +4418,9 @@ function FlowTile({ quote, index, plan, box, now, ink, delay, top, on, onPick })
   const typical = quote.metrics?.runTimeMs?.p50 ?? (typeof quote.metrics?.runTimeMs === 'number' ? quote.metrics.runTimeMs : null)
   const state =
     status === 'running'
-      ? { text: elapsed != null ? seconds(elapsed) : 'Running', color: ink }
+      ? { text: elapsed != null && !$private.get() ? seconds(elapsed) : 'Working', color: ink }
       : status === 'done'
-        ? { text: elapsed != null ? seconds(elapsed) : 'Done', color: 'var(--ui-green)' }
+        ? { text: elapsed != null && !$private.get() ? seconds(elapsed) : 'Done', color: 'var(--ui-green)' }
         : status === 'failed'
           ? { text: statusLabel(quote.run?.status), color: 'var(--ui-red)' }
           : { text: status === 'waiting' ? 'Up next' : 'Ready', color: 'var(--ui-text-tertiary)' }
@@ -4396,6 +4489,34 @@ function FlowTile({ quote, index, plan, box, now, ink, delay, top, on, onPick })
   })
 }
 
+/** A made picture on the stage: as tall as the stage allows, on a blurred copy of itself. Click to open it. */
+function FlowShowcase({ media }) {
+  const item = media[0]
+  const rest = media.slice(1, 5)
+
+  return jsxs('div', {
+    className: 'monid-arrive',
+    style: { position: 'relative', height: '100%', minHeight: 0, borderRadius: 14, overflow: 'hidden', display: 'grid', gridTemplateColumns: rest.length ? 'minmax(0, 1fr) auto' : 'minmax(0, 1fr)', gap: 14, padding: 14 },
+    children: [
+      jsx('img', { src: item.url, alt: '', 'aria-hidden': true, referrerPolicy: 'no-referrer', style: { position: 'absolute', inset: -40, width: 'calc(100% + 80px)', height: 'calc(100% + 80px)', objectFit: 'cover', filter: 'blur(38px) saturate(1.25)', opacity: 0.6, margin: 0 } }),
+      item.video
+        ? jsx('video', { className: 'monid-media', src: item.url, controls: true, autoPlay: true, muted: true, loop: true, playsInline: true, style: { position: 'relative', height: '100%', maxWidth: '100%', justifySelf: 'center', borderRadius: 10, minHeight: 0 } })
+        : jsx(Zoomable, {
+            src: item.url,
+            style: { height: '100%', minHeight: 0, justifySelf: 'center', display: 'grid' },
+            children: jsx('img', { className: 'monid-media', src: item.url, alt: '', referrerPolicy: 'no-referrer', style: { height: '100%', maxWidth: '100%', minHeight: 0, objectFit: 'contain', borderRadius: 10, margin: 0, boxShadow: '0 18px 50px rgb(0 0 0 / 0.35)' } })
+          }),
+      rest.length
+        ? jsx('div', {
+            style: { position: 'relative', display: 'grid', gridAutoRows: 'minmax(0, 1fr)', gap: 8, width: 150, minHeight: 0 },
+            children: rest.map((other, index) => jsx(Zoomable, { src: other.url, style: { borderRadius: 9, overflow: 'hidden', minHeight: 0 } }, index))
+          })
+        : null,
+      item.video ? null : jsx('div', { style: { position: 'absolute', right: 22, bottom: 20, padding: '3px 10px', borderRadius: 99, fontSize: 11, fontWeight: 600, color: MONID_INK.dark, background: 'rgb(8 9 16 / 0.6)' }, children: 'Click to look closer' })
+    ]
+  })
+}
+
 const flowBriefLines = brief =>
   String(brief || '')
     .replace(/::monid-[a-z]+\{[^}]*\}/g, '')
@@ -4439,7 +4560,7 @@ function FlowFinale({ flow, plan, tops, ink }) {
                     clip
                       ? jsx('video', { src: clip, muted: true, loop: true, autoPlay: true, playsInline: true, style: flowCover })
                       : picture
-                        ? jsx('img', { src: picture, alt: '', referrerPolicy: 'no-referrer', style: { ...flowCover, objectFit: top.kind === 'media' ? 'contain' : 'cover' } })
+                        ? jsx(Zoomable, { src: picture, fit: top.kind === 'media' ? 'contain' : 'cover', style: { height: '100%' } })
                         : jsx('div', {
                             dir: 'auto',
                             style: { padding: '30px 14px 14px', fontSize: 14, lineHeight: 1.5, fontWeight: top.places ? 600 : 400, whiteSpace: 'pre-line', display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' },
@@ -4607,7 +4728,7 @@ function FlowBoard({ flow }) {
                   style: { ...S.row, gap: 8, ...S.muted, fontSize: 12, ...S.num, whiteSpace: 'nowrap' },
                   children: [
                     stagedStatus === 'running' ? jsx(FlowRing, { elapsed: stageTimes.elapsed, typical: staged.metrics?.runTimeMs?.p50 ?? null, color: ink, size: 18 }) : null,
-                    stagedStatus === 'running' && stageTimes.elapsed != null ? seconds(stageTimes.elapsed) : null,
+                    stagedStatus === 'running' && stageTimes.elapsed != null && !$private.get() ? seconds(stageTimes.elapsed) : null,
                     `Step ${shown + 1} of ${quotes.length}`,
                     flow.phase === 'done' ? jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => setPick('end'), children: 'Back to the short version' }) : null
                   ]
@@ -4616,7 +4737,9 @@ function FlowBoard({ flow }) {
             },
             'head'
           ),
-          stagedStatus === 'done' && staged.run.resultCount !== 0
+          stagedStatus === 'done' && tops[staged.run.runId]?.kind === 'media' && tops[staged.run.runId].media.length
+            ? jsx(FlowShowcase, { media: tops[staged.run.runId].media }, staged.run.runId)
+            : stagedStatus === 'done' && staged.run.resultCount !== 0
             ? jsx(
                 'div',
                 {
@@ -4683,7 +4806,9 @@ function FlowBoard({ flow }) {
                         ? `All ${quotes.length} steps ran.`
                         : plan.expired
                           ? 'These prices are more than 30 minutes old. Plan it again.'
-                          : `${quotes.length} steps · ${label} for all of them · nothing has run yet`
+                          : $private.get()
+                            ? `${quotes.length} steps · nothing has run yet`
+                            : `${quotes.length} steps · ${label} for all of them · nothing has run yet`
               })
             ]
           }),
@@ -5051,8 +5176,12 @@ function CatalogPage() {
     void search('')
   }
 
-  return jsx('div', {
-    style: { height: '100%', overflow: 'auto', color: 'var(--ui-text-primary)' },
+  return jsxs('div', {
+    style: { position: 'relative', height: '100%', overflow: 'hidden', color: 'var(--ui-text-primary)' },
+    children: [
+      jsx(Viewer, {}, 'viewer'),
+      jsx('div', {
+    style: { height: '100%', overflow: 'auto' },
     children: jsxs('div', {
       style: { maxWidth: catalog.tab === 'flow' ? 1480 : 1080, margin: '0 auto', padding: catalog.tab === 'flow' ? '18px 28px 28px' : '28px 28px 56px', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: catalog.tab === 'flow' ? 14 : 20 },
       children: [
@@ -5115,8 +5244,8 @@ function CatalogPage() {
               ? jsxs('div', {
                   style: { textAlign: 'right', ...S.num },
                   children: [
-                    jsx('div', { style: S.eyebrow, children: 'Balance' }),
-                    jsx('div', { style: { fontSize: 18, fontWeight: 650 }, children: money(overview.wallet.balance) }),
+                    $private.get() ? null : jsx('div', { style: S.eyebrow, children: 'Balance' }),
+                    $private.get() ? null : jsx('div', { style: { fontSize: 18, fontWeight: 650 }, children: money(overview.wallet.balance) }),
                     jsx(Button, {
                       size: 'xs',
                       variant: 'text',
@@ -5237,6 +5366,8 @@ function CatalogPage() {
               })
       ]
     })
+  }, 'body')
+    ]
   })
 }
 
