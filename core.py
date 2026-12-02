@@ -438,7 +438,7 @@ def estimate(price: dict | None, run_input: dict, max_results: int | None = None
 
 def _home() -> Path:
     home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    path = home / "plugin-data" / "monid" / "quotes"
+    path = home / "plugin-data" / "hermes-monid" / "quotes"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

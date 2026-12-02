@@ -1,4 +1,4 @@
-"""Backend for the Monid surfaces in Hermes Desktop, mounted at ``/api/plugins/monid/``.
+"""Backend for the Monid surfaces in Hermes Desktop, mounted at ``/api/plugins/hermes-monid/``.
 
 Every route here is free: balance, run history, quotes, catalog search. Nothing in this file
 starts a paid run.

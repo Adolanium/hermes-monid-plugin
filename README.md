@@ -35,7 +35,7 @@
 
 ## Powered by Hermes
 
-Monid for Hermes is a community-built integration for [Hermes Desktop](https://github.com/NousResearch/hermes-agent) and the Hermes CLI. It bundles the Monid skill (`monid:monid`), two free quoting tools (`monid_quote` and `monid_plan`), local spend-guard hooks (`pre_tool_call` and `post_tool_call`), and native Hermes Desktop surfaces built on the Hermes plugin SDK.
+Monid for Hermes is a community-built integration for [Hermes Desktop](https://github.com/NousResearch/hermes-agent) and the Hermes CLI. It bundles the Monid skill (`hermes-monid:monid`), two free quoting tools (`monid_quote` and `monid_plan`), local spend-guard hooks (`pre_tool_call` and `post_tool_call`), and native Hermes Desktop surfaces built on the Hermes plugin SDK.
 
 Instead of configuring dozens of separate API keys, accounts, and MCP servers, your Hermes agent discovers and runs tools at runtime from one Monid workspace while showing you what will run and what it will cost before anything executes.
 
@@ -80,7 +80,7 @@ hermes plugins install Adolanium/hermes-monid-plugin
 
 Or in Hermes Desktop, open **Capabilities > Plugins > Install from Git** and paste `https://github.com/Adolanium/hermes-monid-plugin`.
 
-A desktop plugin installed from the command line starts switched off. Open **Capabilities > Plugins**, find **Monid**, and switch it on. Then open **Monid** from the sidebar. If it does not appear right away, restart the gateway or quit and reopen Hermes Desktop.
+A desktop plugin installed from the command line starts switched off. Open **Capabilities > Plugins**, find **Monid for Hermes** (`hermes-monid`), and switch it on. Then open **Monid** from the sidebar. If it does not appear right away, restart the gateway or quit and reopen Hermes Desktop.
 
 To install for another named Hermes profile:
 
@@ -90,7 +90,7 @@ hermes -p <profile> plugins install Adolanium/hermes-monid-plugin
 
 ### Connect your Monid account (CLI or MCP)
 
-The bundled `monid:monid` skill loads only when you ask for Monid and drives either of two transports:
+The bundled `hermes-monid:monid` skill loads only when you ask for Monid and drives either of two transports:
 
 | Transport | Setup | Notes |
 | --- | --- | --- |
@@ -119,21 +119,22 @@ Monid ([monid.ai](https://monid.ai)) is a **paid third-party tool marketplace**.
 - **Pay-per-call billing.** Discovering tools, inspecting schemas, and laying out plans are free. Running a tool spends your prepaid Monid workspace balance on a pay-per-call basis. The skill requires the agent to state the tool, input, and price and get your explicit approval in the same turn before every paid run and before releasing any provisioned resource (irreversible). Workspace budgets and run caps can be set at [app.monid.ai](https://app.monid.ai).
 - **Third-party network calls.** When you run a tool, your request and any files you ask the agent to upload are sent to Monid (`api.monid.ai`, `mcp.monid.ai`, `sfs.monid.ai`) and forwarded to the provider running that tool. Place maps load street tiles from OpenStreetMap (`tile.openstreetmap.org`), and result cards load provider-returned `https` image and video links directly in the renderer.
 - **Stored credentials.** The CLI stores your Monid API key in its own local config. You add the key yourself in your own terminal (`monid keys add`). The skill never asks you to paste a key into chat, and the plugin never reads your API key. The MCP transport uses OAuth tokens managed by Hermes (`hermes mcp login monid`).
-- **Two free agent tools.** `monid_quote` and `monid_plan` read published prices from Monid and save quotes under `<hermes home>/plugin-data/monid/quotes/`. Neither tool can start a paid run.
+- **Two free agent tools.** `monid_quote` and `monid_plan` read published prices from Monid and save quotes under `<hermes home>/plugin-data/hermes-monid/quotes/`. Endpoint run-time metrics are cached locally in `<hermes home>/plugin-data/hermes-monid/run-times.json`. Neither tool can start a paid run.
+- **Hidden sessions in Flow.** Planning and running a Flow in Hermes Desktop starts a hidden Hermes session (`session.create` with `hidden: true`, `prompt.submit`, 4-minute planning timeout, 20-minute run timeout). Any Hermes approval prompt inside that hidden session is automatically denied. Planning runs only free `monid discover`, `monid inspect`, and `monid_plan` calls; paid steps run only after you click **Run**. If a step fails on its input before charging and Hermes re-plans using only the same provider/endpoint tools at the same or lower max estimated cost, Flow retries up to two times automatically; if tools change or the max estimate rises, it stops and asks for confirmation again.
 - **Local Desktop backend.** `dashboard/plugin_api.py` runs free read-only `monid` CLI commands (`balance`, `runs list`, `runs get`, `inspect`, `discover`) to power the Desktop views, polling every two minutes while open (every three seconds while a run is in flight). It calls `monid runs stop` only when you click **Stop**, and it never calls `monid run`.
 - **Spend guard hooks.** `guard.py` registers `pre_tool_call` and `post_tool_call` locally and inspects tool arguments for paid Monid runs (`monid run` in shell or script calls, or `monid_run` via MCP). Confirmed quote cards pass once, unconfirmed quotes route to Hermes's approval prompt, and unquoted runs are blocked. It is a guard against skipped quotes, not a sandbox. Because it inspects shell arguments, any terminal command containing the literal words `monid run` is stopped as well.
-- **Allowances and telemetry.** Per-chat allowances are created only by you, stored under `<hermes home>/plugin-data/monid/allowances.json`, expire after 24 hours, and are capped at `$5`. Pinned tools stay in Hermes Desktop's local storage. The plugin has no server of its own and sends no telemetry.
+- **Allowances and telemetry.** Per-chat allowances are created only by you, stored under `<hermes home>/plugin-data/hermes-monid/allowances.json`, expire after 24 hours, and are capped at `$5`. Pinned tools, quiet mode (`Hide amounts`), and saved flows stay in Hermes Desktop's local plugin storage (`ctx.storage`). The plugin has no server of its own and sends no telemetry.
 
 ## What is in this repo
 
 ```text
-plugin.yaml               Hermes native plugin manifest
-__init__.py               register(ctx): monid_quote, monid_plan, guard hooks, and monid:monid skill
+plugin.yaml               Hermes native plugin manifest (name: hermes-monid)
+__init__.py               register(ctx): monid_quote, monid_plan, guard hooks, and hermes-monid:monid skill
 tools.py                  monid_quote and monid_plan: price runs and store quotes without running them
 guard.py                  Spend guard hooks blocking unquoted paid runs
 results.py                Shapes tool outputs for rich result cards
 core.py                   CLI calls, price estimates, and local quote store
-dashboard/plugin_api.py   Local backend for Hermes Desktop (/api/plugins/monid/)
+dashboard/plugin_api.py   Local backend for Hermes Desktop (/api/plugins/hermes-monid/)
 desktop/plugin.js         Hermes Desktop UI: Flow, Studio, Find a tool, quote cards, pane, and balance chip
 skills/monid/SKILL.md     Monid agent skill adapted for Hermes
 tests/                    Unit tests for price estimates, quote store, results, and spend guard (offline)
@@ -144,10 +145,10 @@ tests/                    Unit tests for price estimates, quote store, results, 
 Link a local checkout into Hermes for live Desktop development:
 
 ```sh
-ln -s "$PWD" ~/.hermes/plugins/monid
+ln -s "$PWD" ~/.hermes/plugins/hermes-monid
 ```
 
-Add `monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the gateway, and switch the plugin on under **Capabilities > Plugins**. A linked checkout hot-reloads `desktop/plugin.js` on save.
+Add `hermes-monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the gateway, and switch the plugin on under **Capabilities > Plugins**. A linked checkout hot-reloads `desktop/plugin.js` on save.
 
 Run tests and Hermes plugin validation:
 
@@ -159,6 +160,8 @@ hermes plugins doctor . --ci
 
 <details>
 <summary>Skill provenance and upstream sync notes</summary>
+
+Derived from the listed `monid` plugin ([monid-ai/hermes-plugin](https://github.com/monid-ai/hermes-plugin), MIT, skill-only v0.2.0), adding native Hermes Desktop surfaces (Flow, Studio, Find a tool, OpenStreetMap result cards, quote/plan cards, runs pane, balance chip), a local FastAPI backend (`dashboard/plugin_api.py`), free quoting tools (`monid_quote`, `monid_plan`), and code-enforced spend-guard hooks (`guard.py`).
 
 `skills/monid/SKILL.md` is derived from two upstream sources:
 

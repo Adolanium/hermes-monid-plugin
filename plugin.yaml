@@ -1,19 +1,19 @@
-name: monid
-version: 0.8.0
+name: hermes-monid
+version: "0.8.0"
 description: >-
-  Connect your agent to third-party tools and APIs (web search and scraping,
-  people and company data, social media, media generation, email and phone)
-  through one integration. The agent discovers, compares and runs tools at
-  runtime, paid per call from one Monid balance. Disclosure — Monid (monid.ai,
-  by Monid / monid-ai) is a paid third-party marketplace: the agent installs the
-  @monid-ai/cli npm package or connects to mcp.monid.ai, sends your requests and
-  any uploaded files to Monid and on to its providers, and each run spends your
-  prepaid Monid workspace balance.
-author: Monid
+  Community Monid integration for Hermes Desktop and CLI: Flow parallel visual
+  board, Studio side-by-side image and video model compare, Find a tool catalog
+  and input forms, inline quote and plan cards, interactive OpenStreetMap
+  results, runs pane, status-bar balance chip, and code-enforced spend-guard
+  hooks. Discovery, inspection, and planning are free; runs are pay-per-call
+  from your prepaid Monid balance. Unofficial community plugin; not affiliated
+  with Monid or Nous Research. Derived from monid.
+author: Adolanium
 manifest_version: 2
 api_version: 1
 license: MIT
-homepage: https://monid.ai
+homepage: https://github.com/Adolanium/hermes-monid-plugin
+requires_hermes: ">=0.22.6"
 tags: [tools, scraping, search, enrichment, media]
 provides_tools:
   - monid_quote   # free: prices a run from Monid's published price; never starts one (tools.py)
@@ -21,3 +21,5 @@ provides_tools:
 provides_hooks:
   - pre_tool_call    # spend guard: no paid Monid run without a confirmed quote (guard.py)
   - post_tool_call   # a run that never started gives its confirmation back
+provides_middleware: []
+requires_env: []

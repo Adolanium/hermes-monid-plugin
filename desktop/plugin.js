@@ -44,7 +44,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const ID = 'monid'
+const ID = 'hermes-monid'
 const QUOTE_ID = /^q_[a-f0-9]{12}$/
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'BLOCKED', 'STOPPED', 'TIMED_OUT'])
 const DASHBOARD = 'https://app.monid.ai'

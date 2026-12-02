@@ -69,7 +69,7 @@ def monid_quote(args: dict, **_kw) -> str:
     try:
         from hermes_cli.plugin_events import broadcast_plugin_event
 
-        broadcast_plugin_event("monid", "quote.created", {"id": quote["id"]})
+        broadcast_plugin_event("hermes-monid", "quote.created", {"id": quote["id"]})
     except Exception:
         pass  # no Desktop window is attached to this process
 
@@ -109,7 +109,7 @@ def monid_quote(args: dict, **_kw) -> str:
         "run_note": "Once the run is confirmed, run run_command in the terminal exactly as written (CLI "
                     "transport), or call monid_run with the same provider, endpoint and input (MCP "
                     "transport). It writes the full output to the file after -o. Load the skill "
-                    "monid:monid if you need more than this.",
+                    "hermes-monid:monid if you need more than this.",
         "next": step,
         "after": "In Hermes Desktop the quote card shows the results itself once the run has finished, so "
                  "do not retype them as a table. Give the user a short takeaway instead: what stands out, "
@@ -191,7 +191,7 @@ def monid_plan(args: dict, **_kw) -> str:
     try:
         from hermes_cli.plugin_events import broadcast_plugin_event
 
-        broadcast_plugin_event("monid", "quote.created", {"id": plan["id"]})
+        broadcast_plugin_event("hermes-monid", "quote.created", {"id": plan["id"]})
     except Exception:
         pass
 
