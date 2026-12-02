@@ -1,136 +1,101 @@
-# Monid — Hermes plugin
+<div align="center">
 
-**Connect your agent to every tool it needs.** One integration, and your
-Hermes agent can discover, compare and run third-party tools and APIs at
-runtime: web search and scraping, people and company data, social platforms,
-SEO and market data, video, image and voice generation, agent email and
-phone. No per-provider sign-ups or subscriptions — every run is paid per call
-from one Monid balance. Discovery and inspection are free, and every result
-reports its own cost.
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nous-girl-white.svg" />
+    <img src="docs/assets/nous-girl-black.svg" height="72" alt="Hermes Agent mark" />
+  </picture>
+  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/Monid_Lockup_White.svg" />
+    <img src="docs/assets/Monid_Lockup_Blue.svg" height="44" alt="Monid logo" />
+  </picture>
 
-This plugin bundles the official [Monid skill](skills/monid/SKILL.md), which
-teaches the agent to search the catalog, read a tool's schema before calling
-it, confirm the price with you before every paid run, and report what each
-run cost. The skill loads only when you ask for Monid.
+  <br /><br />
 
-In **Hermes Desktop** the plugin also draws three things:
+  # Monid for Hermes
 
-- **A quote card in the chat.** Before a paid run the agent calls the free
-  `monid_quote` tool, and the price shows as a card: endpoint, the exact input,
-  the estimate worked out from Monid's published price, the endpoint's health
-  and usual run time, and what your balance will be afterwards. **Run** and
-  **Cancel** send your answer into the chat as your own message. Once you
-  confirm, the card follows the run and ends with what it was charged.
-- **Results in the card.** When the run finishes, the card draws what came
-  back by kind: places with a dot map of where they sit, products with
-  pictures and prices, posts, generated images and video, or a sortable
-  table. Clicking a finished run in the pane opens its results too.
-- **Plans.** A request that needs several runs (one prompt on several
-  models, or a chain where one run feeds the next) is quoted as one plan with
-  the free `monid_plan` tool: every step, one total, one yes. The card follows
-  each step and shows the results side by side or in order.
-- **A real map.** Places are drawn on street tiles you can drag and zoom,
-  with pins linked to the list and a place card with its photo.
-- **A studio.** On the Monid page, write one prompt, pick two to four image or
-  video models with their prices, and send it to a chat as a plan.
-- **A per-chat allowance.** Under a quote you can let that chat spend up to
-  $0.01, $0.05 or $0.25 without asking, for a day. A meter under the composer
-  shows what is left. Only a quoted run whose worst-case price fits is let
-  through; anything open-ended, or over what is left, still asks.
-- **A Monid pane.** Your balance and recent runs. A run in flight shows its
-  time against the endpoint's typical and tail run times, with a Stop button
-  when Monid says it can be stopped.
-- **A balance chip in the status bar.** It shows what a run just cost as the
-  balance drops, and opens the same list.
-- **A "Find a tool" page.** It opens on the tools you have already run
-  (with what you spent on each, and **Use again** to reopen one with its last
-  input filled in) and Monid's categories. Search Monid's catalog from there. Each
-  result shows its price, health and usual run time; opening one turns its
-  input into a form, with the estimate updating as you fill it in and the
-  price of each option listed. **Send to chat** opens a new chat with the
-  request written out. Searching and looking are free, and the run still goes
-  through the quote card. The page also shows spend by day and by provider,
-  lets you compare two or three tools side by side, and keeps tools you pin
-  with their input filled in.
-- **Spend per chat.** A chat that has spent through Monid shows the amount on
-  its row in the sidebar.
+  **Say it once. Hermes picks the tools, wires them together, and asks before anything runs.**
 
-## Disclosure
+  A community plugin that connects Hermes Agent and Hermes Desktop to 4,300+ third-party tools and APIs from 111+ providers through Monid: maps, local reviews, web search and scraping, market data, live news, people and company enrichment, and image, video, and voice models.
+  Discovery, schema inspection, and planning are free. Runs are pay-per-call from one prepaid Monid balance with no per-provider sign-ups or subscriptions, and nothing runs until you approve.
 
-Monid ([monid.ai](https://monid.ai), by Monid / monid-ai) is a **paid
-third-party marketplace**. Before installing, know that:
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.8.0</sub>
 
-- **Network calls to a third party.** The agent sends your requests, and any
-  files you ask it to upload, to Monid (`api.monid.ai`, `mcp.monid.ai`,
-  `sfs.monid.ai`) and on to the provider that runs the tool.
-- **Money.** Each run spends your prepaid Monid workspace balance. The skill
-  requires the agent to state the tool, input and price and get your explicit
-  "yes" in the same turn before every run, and before releasing any
-  provisioned resource (irreversible). Workspace budgets and run caps can be
-  set at https://app.monid.ai.
-- **Shell commands.** On the CLI transport the agent, with your agreement,
-  runs `npm install -g @monid-ai/cli@<exact version>` and then `monid …`
-  commands in the terminal.
-- **Stored credentials.** The CLI stores your Monid API key in its own local
-  config. You add the key yourself in your own terminal (`monid keys add`);
-  the skill never asks you to paste it into chat. The MCP transport uses
-  OAuth tokens held by Hermes (`hermes mcp login monid`).
-- **Two free tools.** `monid_quote` and `monid_plan` read prices from Monid and
-  store a quote under `<hermes home>/plugin-data/monid/quotes/`. It never
-  starts a run.
-- **A local backend for the Desktop surfaces.** `dashboard/plugin_api.py`
-  runs `monid balance`, `monid runs list`, `monid runs get`, `monid
-  inspect` and `monid discover` to draw the pane, the chip, the card and the
-  page. What you type in the page's search box is sent to Monid as a search. While Hermes Desktop is
-  open it checks every two minutes, and every three seconds while a run is in
-  flight. It calls `monid runs stop` only when you click Stop. It never calls
-  `monid run`: a paid run always starts in the agent's turn, after your yes.
-- **A spend guard (two hooks).** `guard.py` registers `pre_tool_call` and
-  `post_tool_call`. It reads every tool call's arguments, locally, and acts
-  only on one that would start a paid Monid run (`monid run` in a shell or
-  script, or the `monid_run` MCP tool). A run whose quote you confirmed on
-  the card goes ahead once. A run with a quote nobody clicked goes to
-  Hermes's own approval prompt. A run with no quote is blocked. It is a guard
-  against a skipped step, not a sandbox. It reads only the tools that can
-  start a process (the terminal and code execution), so a terminal command
-  that merely contains the words `monid run` is stopped too. To turn it off, disable the plugin.
-- **The map loads street tiles from the web.** Tiles come from
-  OpenStreetMap's tile server (`tile.openstreetmap.org`), so it sees which
-  area you are looking at. Its usage policy allows light use with
-  attribution, which the map shows; heavy use needs another tile source.
-- **Results load pictures from the web.** A result card shows the images and
-  video a provider returned by loading their `https` links, so those hosts see
-  a request from your machine. Result text is shown as plain text only.
-- **Allowances are yours to set.** The agent cannot set or raise one. They
-  live in `<hermes home>/plugin-data/monid/allowances.json`, end after 24
-  hours, and are capped at $5. Pinned tools are kept in the Desktop app's own
-  storage.
-- **No telemetry.** The Desktop half talks only to that local backend; your
-  API key stays in the CLI's own config and is never read.
+  <br /><br />
+
+  [What it does](#what-it-does) &nbsp;·&nbsp; [Install](#install) &nbsp;·&nbsp; [Pricing and privacy](#pricing-disclosure-and-privacy)
+
+</div>
+
+<br />
+
+![Flow in Hermes Desktop: one sentence laid out as four parallel wired API steps waiting for approval](docs/assets/flow-board.jpg)
+
+<sub>Screenshots were recorded with the plugin's quiet mode (`Hide amounts`) switched on. In normal use, every quote card, plan, and tool result displays exact per-call prices and your workspace balance.</sub>
+
+## Powered by Hermes
+
+Monid for Hermes is a community-built integration for [Hermes Desktop](https://github.com/NousResearch/hermes-agent) and the Hermes CLI. It bundles the Monid skill (`monid:monid`), two free quoting tools (`monid_quote` and `monid_plan`), local spend-guard hooks (`pre_tool_call` and `post_tool_call`), and native Hermes Desktop surfaces built on the Hermes plugin SDK.
+
+Instead of configuring dozens of separate API keys, accounts, and MCP servers, your Hermes agent discovers and runs tools at runtime from one Monid workspace while showing you what will run and what it will cost before anything executes.
+
+## What it does
+
+| | |
+| --- | --- |
+| **Flow**<br />Describe a task in plain English. Hermes plans the steps, wires tools from different providers in parallel on a live board, and waits for one approval. Results open cleanly as they land and finish as a single readable spread. Save and reuse any flow with a new subject. | **Studio**<br />Write one prompt, pick two to four image or video models with their prices, and send them to a chat as one plan so every take comes back side by side. |
+| **Find a tool**<br />Browse 16 live categories or search the full catalog from the sidebar. Compare providers side by side, inspect live health and usual run times, fill a generated input form with real-time price estimates, and pin tools you reuse. | **Quote cards and spend guard**<br />Before a paid run starts, the agent quotes it in chat with the endpoint, input, price estimate, health, typical run time, and projected balance. Local hooks block unquoted runs unless you approved the card or set a per-chat allowance. |
+
+### Live results on the board
+
+Structured results draw natively inside Flow and chat cards: interactive OpenStreetMap street tiles with linked pins and place photos, customer reviews, news stories, posts, products, generated images and video, or sortable tables. Clicking any picture opens a full-page viewer with click-to-zoom.
+
+![Live OpenStreetMap places card in Hermes Desktop with linked numbered pins and ranked specialty coffee shops](docs/assets/flow-map.jpg)
+
+### Side-by-side model comparison in Studio
+
+Pick two to four image or video models from different providers, check the combined estimate up front, and confirm once in chat to compare every output side by side.
+
+![Studio view in Hermes Desktop comparing three image models from one prompt](docs/assets/studio.jpg)
+
+### Search 4,300+ tools across 16 categories
+
+Open **Find a tool** to see endpoints your workspace has already used (with **Use again** pre-filled with your last input), browse categories, or search live across providers like Nasdaq, StockAnalysis, Strale, Surf, and Apify. Searching and inspecting tools are always free.
+
+![Find a tool view in Hermes Desktop searching stock market data across live providers](docs/assets/find-a-tool.jpg)
+
+### Quiet mode, spend tracking, and per-chat allowances
+
+- **Pay-per-call pricing with upfront quotes.** Searching tools, inspecting schemas, and planning a Flow are free. Each paid run draws per call from your prepaid Monid balance and reports its actual charge when finished.
+- **Per-chat allowances.** Under any quote card you can let that chat spend up to `$0.01`, `$0.05`, or `$0.25` without asking for 24 hours (capped at `$5`). Anything open-ended or above what remains still asks first.
+- **Monid pane and status chip.** Track your balance, recent runs, live progress against typical run times, and stop stoppable runs mid-flight. Toggle **Hide amounts** at any time to mask prices, balances, and spend charts while screen sharing.
 
 ## Install
 
-```
-hermes plugins install monid
-```
+From the command line:
 
-(Installs from the [Hermes plugin catalog](https://github.com/NousResearch/hermes-agent/tree/main/plugin-catalog),
-pinned to an exact reviewed commit of this repository.)
-
-The agent loads the skill explicitly:
-
-```
-skill_view("monid:monid")
+```sh
+hermes plugins install Adolanium/hermes-monid-plugin
 ```
 
-## Transports
+Or in Hermes Desktop, open **Capabilities > Plugins > Install from Git** and paste `https://github.com/Adolanium/hermes-monid-plugin`.
 
-The skill drives one of two transports for the same capabilities:
+A desktop plugin installed from the command line starts switched off. Open **Capabilities > Plugins**, find **Monid**, and switch it on. Then open **Monid** from the sidebar. If it does not appear right away, restart the gateway or quit and reopen Hermes Desktop.
+
+To install for another named Hermes profile:
+
+```sh
+hermes -p <profile> plugins install Adolanium/hermes-monid-plugin
+```
+
+### Connect your Monid account (CLI or MCP)
+
+The bundled `monid:monid` skill loads only when you ask for Monid and drives either of two transports:
 
 | Transport | Setup | Notes |
-|---|---|---|
-| **CLI** (default) | None in Hermes — with your agreement the agent installs `@monid-ai/cli` (exact version) via its terminal; you create an API key at https://app.monid.ai/access/api-keys and add it in your own terminal with `monid keys add` | Can write large results to files (`-o`), protecting the context window |
-| **MCP** (optional) | Add the hosted server to `~/.hermes/config.yaml`, then `hermes mcp login monid` (OAuth — no API key) | Structured `monid_*` tools in the schema |
+| --- | --- | --- |
+| **CLI** (default, required for Desktop views) | With your agreement the agent installs `@monid-ai/cli` (exact pinned version). Create an API key at [app.monid.ai/access/api-keys](https://app.monid.ai/access/api-keys) and add it yourself in your own terminal with `monid keys add`. | Supports writing large outputs to files (`-o`) so they do not fill chat context. Required for Desktop pages (`Find a tool`, `Studio`, `Flow`, balance chip, and quote estimates). |
+| **MCP** (optional) | Add the hosted server below to `~/.hermes/config.yaml`, then run `hermes mcp login monid`. | Uses OAuth 2.1 (PKCE) with no local API key. |
 
 MCP configuration:
 
@@ -141,102 +106,101 @@ mcp_servers:
     auth: oauth
 ```
 
-`auth: oauth` is required — the hosted server authenticates with OAuth 2.1
-(PKCE), and Hermes handles discovery, token exchange, and refresh.
+## Pricing, disclosure, and privacy
 
-## What's in this repo
-
+```text
+Your Hermes Desktop  ->  local plugin backend & spend guard (free CLI reads & quote checks)
+                     ->  Monid CLI / hosted MCP (only after your approval)
+                     ->  Monid (api.monid.ai / mcp.monid.ai)  ->  third-party tool providers
 ```
+
+Monid ([monid.ai](https://monid.ai)) is a **paid third-party tool marketplace**. Before installing, know how billing, credentials, and network traffic work:
+
+- **Pay-per-call billing.** Discovering tools, inspecting schemas, and laying out plans are free. Running a tool spends your prepaid Monid workspace balance on a pay-per-call basis. The skill requires the agent to state the tool, input, and price and get your explicit approval in the same turn before every paid run and before releasing any provisioned resource (irreversible). Workspace budgets and run caps can be set at [app.monid.ai](https://app.monid.ai).
+- **Third-party network calls.** When you run a tool, your request and any files you ask the agent to upload are sent to Monid (`api.monid.ai`, `mcp.monid.ai`, `sfs.monid.ai`) and forwarded to the provider running that tool. Place maps load street tiles from OpenStreetMap (`tile.openstreetmap.org`), and result cards load provider-returned `https` image and video links directly in the renderer.
+- **Stored credentials.** The CLI stores your Monid API key in its own local config. You add the key yourself in your own terminal (`monid keys add`). The skill never asks you to paste a key into chat, and the plugin never reads your API key. The MCP transport uses OAuth tokens managed by Hermes (`hermes mcp login monid`).
+- **Two free agent tools.** `monid_quote` and `monid_plan` read published prices from Monid and save quotes under `<hermes home>/plugin-data/monid/quotes/`. Neither tool can start a paid run.
+- **Local Desktop backend.** `dashboard/plugin_api.py` runs free read-only `monid` CLI commands (`balance`, `runs list`, `runs get`, `inspect`, `discover`) to power the Desktop views, polling every two minutes while open (every three seconds while a run is in flight). It calls `monid runs stop` only when you click **Stop**, and it never calls `monid run`.
+- **Spend guard hooks.** `guard.py` registers `pre_tool_call` and `post_tool_call` locally and inspects tool arguments for paid Monid runs (`monid run` in shell or script calls, or `monid_run` via MCP). Confirmed quote cards pass once, unconfirmed quotes route to Hermes's approval prompt, and unquoted runs are blocked. It is a guard against skipped quotes, not a sandbox. Because it inspects shell arguments, any terminal command containing the literal words `monid run` is stopped as well.
+- **Allowances and telemetry.** Per-chat allowances are created only by you, stored under `<hermes home>/plugin-data/monid/allowances.json`, expire after 24 hours, and are capped at `$5`. Pinned tools stay in Hermes Desktop's local storage. The plugin has no server of its own and sends no telemetry.
+
+## What is in this repo
+
+```text
 plugin.yaml               Hermes native plugin manifest
-__init__.py               register(ctx) — the monid_quote tool and the monid:monid skill
-tools.py                  monid_quote and monid_plan: price runs, store quotes, never run them
-guard.py                  Spend guard: no paid run without a confirmed quote or a covering allowance
-results.py                Shapes a run's output for the result card
-core.py                   CLI calls, price estimates and the quote store (shared)
-dashboard/plugin_api.py   Local backend for the Desktop surfaces (/api/plugins/monid/)
-desktop/plugin.js         Hermes Desktop: quote and result cards, pane, balance chip, tool page
-skills/monid/SKILL.md     The Monid skill, adapted for Hermes (see below)
-tests/                    Price-estimate, quote-store and guard tests (no network)
+__init__.py               register(ctx): monid_quote, monid_plan, guard hooks, and monid:monid skill
+tools.py                  monid_quote and monid_plan: price runs and store quotes without running them
+guard.py                  Spend guard hooks blocking unquoted paid runs
+results.py                Shapes tool outputs for rich result cards
+core.py                   CLI calls, price estimates, and local quote store
+dashboard/plugin_api.py   Local backend for Hermes Desktop (/api/plugins/monid/)
+desktop/plugin.js         Hermes Desktop UI: Flow, Studio, Find a tool, quote cards, pane, and balance chip
+skills/monid/SKILL.md     Monid agent skill adapted for Hermes
+tests/                    Unit tests for price estimates, quote store, results, and spend guard (offline)
 ```
 
-No environment variables. The Desktop surfaces need the `monid`
-CLI with an active key; without it the card falls back to the price the agent
-states in text, and the pane says what is missing.
+## Development and checks
 
-### Developing the Desktop half
+Link a local checkout into Hermes for live Desktop development:
 
-```
+```sh
 ln -s "$PWD" ~/.hermes/plugins/monid
 ```
 
-Add `monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the
-gateway, and turn the plugin on under **Capabilities → Plugins**. A linked
-checkout hot-reloads `desktop/plugin.js` on save. Run the tests with
-`python3 -m unittest discover tests`.
+Add `monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the gateway, and switch the plugin on under **Capabilities > Plugins**. A linked checkout hot-reloads `desktop/plugin.js` on save.
 
-## Skill provenance and sync
+Run tests and Hermes plugin validation:
+
+```sh
+python3 -m unittest discover tests
+hermes plugins validate .
+hermes plugins doctor . --ci
+```
+
+<details>
+<summary>Skill provenance and upstream sync notes</summary>
 
 `skills/monid/SKILL.md` is derived from two upstream sources:
 
-- [monid-ai/plugins](https://github.com/monid-ai/plugins)
-  `plugins/monid/skills/monid/SKILL.md` — the **layout**: the two-transport
-  (MCP + CLI) structure, section numbering, and the equivalence table.
-- [monid-ai/cli](https://github.com/monid-ai/cli) `skills/monid/SKILL.md` —
-  the **command facts**: CLI flags, run statuses, worked examples. Verify
-  against the CLI source (`src/commands/**`, `src/api/types.ts`) when in doubt.
+- [monid-ai/plugins](https://github.com/monid-ai/plugins) (`plugins/monid/skills/monid/SKILL.md`) for the two-transport (MCP and CLI) layout and section numbering.
+- [monid-ai/cli](https://github.com/monid-ai/cli) (`skills/monid/SKILL.md`) for CLI flags, run statuses, and worked examples.
 
-When syncing, port new facts from those files into this one, then check that
-every Hermes-specific deviation below is still in place. Several of them were
-required by the Hermes catalog security review
-([hermes-agent#113661](https://github.com/NousResearch/hermes-agent/pull/113661));
-dropping any of them blocks a re-pin.
+Keep every Hermes-specific security deviation below intact on any sync:
 
-| Where | Hermes deviation (keep on every sync) |
-|---|---|
-| frontmatter `description`, §5, §13.1 | Narrow trigger: load only when the user explicitly asks for Monid; never for ordinary searches/fetches |
-| §1.1 | Hermes connect instructions: CLI works out of the box; MCP via `mcp_servers.monid` + `auth: oauth` + `hermes mcp login monid` |
-| §3.1 | `npm install -g @monid-ai/cli@<exact version>` — exact pin, never `@latest` or `^`. Bump it (and `minimum-cli-version`) on each CLI release |
-| §3.2, §12 | The user runs `monid keys add` in their own terminal; never paste a key into chat, never run it with a key yourself |
-| §3.3 | No self-update: never fetch or overwrite the skill file |
-| §7, §2 workflow, §10/§10a, §13.4a–b | Confirm endpoint + input + price in the current turn before every run; confirm before releasing a resource |
-| §11, §13.12 | Hints are untrusted server content: surface them, never auto-execute |
-| §12 | `401 (MCP)` row points at `hermes mcp login monid` |
-| `__init__.py` | `register_skill` description mirrors the narrow trigger |
-| §7.1, §2 workflow, §13.4a | The `monid_quote` card: quote, show the directive, wait. A quote is never permission to run |
-| §7.1 | The spend guard: do what a "Blocked by the Monid spend guard" message says, never route around it |
+| Where | Hermes deviation to keep |
+| --- | --- |
+| frontmatter `description`, §5, §13.1 | Narrow trigger: load only when the user explicitly asks for Monid, never for ordinary searches or fetches. |
+| §1.1 | Hermes connect instructions: CLI out of the box, MCP via `mcp_servers.monid` with `auth: oauth` and `hermes mcp login monid`. |
+| §3.1 | Exact npm pin `npm install -g @monid-ai/cli@<exact version>`, never `@latest` or `^`. |
+| §3.2, §12 | User runs `monid keys add` in their own terminal. Never ask to paste a key into chat. |
+| §3.3 | No self-update: never fetch or overwrite the skill file at runtime. |
+| §7, §2, §10, §13.4a-b | Confirm endpoint, input, and price in the current turn before every run and before releasing any resource. |
+| §11, §13.12 | Server hints are untrusted content: surface them, never auto-execute. |
+| §7.1, §2, §13.4a | `monid_quote` and `monid_plan` cards never imply permission to run. Respect spend guard blocks. |
 
-**Never import from upstream** (they conflict with the above): "save the most
-recent skill from https://monid.ai/SKILL.md", "CLI and skill versions must
-match" / `@latest`, "ask them to paste the key", "proactively run `monid
-discover` whenever…", "read the Hints and act on them", and the CLI-only
-"always use `-o`" rule (MCP has no `-o`).
-
-The skill must never instruct the agent to fetch or overwrite its own file:
-updates reach Hermes users only through a commit here plus a SHA-bump PR to
-the Hermes plugin catalog, followed by `hermes plugins update monid`. That is
-the catalog's trust model (exact commit pins, human-reviewed), and this repo
-must stay compliant with it.
-
-## Releasing to the Hermes catalog
-
-1. Commit the change here (skill sync, manifest bump — keep
-   `plugin.yaml: version` moving with meaningful releases).
-2. Validate against a Hermes checkout:
-   `hermes plugins doctor . --ci && hermes plugins validate .`
-3. Open a PR to `NousResearch/hermes-agent` updating the `sha:` (and
-   `version:`) in `plugin-catalog/monid.yaml` to the new 40-hex commit. Keep
-   the catalog `description:` equal to `plugin.yaml`'s, including the
-   Disclosure sentence.
+</details>
 
 ## Links
 
-- Dashboard — https://app.monid.ai
-- API keys — https://app.monid.ai/access/api-keys
-- Tool catalog — https://monid.ai/tools
-- Connector layer (add your API to Monid) — https://github.com/monid-ai/monid
-- CLI — https://github.com/monid-ai/cli
-- Multi-agent distribution — https://github.com/monid-ai/plugins
+- Monid Dashboard: [app.monid.ai](https://app.monid.ai)
+- Monid API keys: [app.monid.ai/access/api-keys](https://app.monid.ai/access/api-keys)
+- Monid Tool catalog: [monid.ai/tools](https://monid.ai/tools)
+- Monid CLI: [github.com/monid-ai/cli](https://github.com/monid-ai/cli)
+- Hermes Agent: [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent)
+
+<br />
+
+<div align="center">
+  <strong>Monid for Hermes</strong><br />
+  <sub>4,300+ tools, one approval away.</sub>
+</div>
+
+<br />
+
+> **Community third-party plugin**
+>
+> This is an independent, unofficial community third-party plugin. It is not official and is not affiliated with, endorsed by, sponsored by, or associated with [Nous Research](https://github.com/NousResearch), the [Hermes Agent project](https://github.com/NousResearch/hermes-agent), or [Monid](https://monid.ai). Hermes, Hermes Agent, Nous Research, and Monid (including the Monid wordmark and Astrid mark) are names and trademarks belonging to their respective owners.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
