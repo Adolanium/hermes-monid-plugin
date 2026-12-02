@@ -4722,6 +4722,9 @@ function FlowSpreadPage({ flow }) {
     ran.forEach(quote => void flowTop(quote.run.runId))
   }, [ran.length])
 
+  // With every kind of piece present, each takes a little less room so the page still fits.
+  const full = Boolean(places && said && extras.length)
+
   // Wait for every piece, so the page opens once, whole.
   if (!plan || !settled || ran.some(quote => !tops[quote.run.runId] || tops[quote.run.runId].loading)) {
     return null
@@ -4766,16 +4769,16 @@ function FlowSpreadPage({ flow }) {
         jsxs(
           'div',
           {
-            style: { minHeight: 0, overflow: 'hidden', padding: '30px 34px', display: 'grid', alignContent: 'center', gap: 18 },
+            style: { minHeight: 0, overflow: 'hidden', padding: '26px 34px', display: 'grid', alignContent: 'center', gap: full ? 13 : 18 },
             children: [
               jsxs('div', { className: 'monid-item', style: { ...S.between }, children: [jsx(Lockup, { height: 18 }), jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => $spread.set(false), children: 'Close' })] }),
-              jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: 40, fontWeight: 700, letterSpacing: '-0.035em', lineHeight: 1.05 }, children: plan?.title || flow.ask }),
+              jsx('div', { className: 'monid-item', dir: 'auto', style: { fontSize: full ? 32 : 40, fontWeight: 700, letterSpacing: '-0.035em', lineHeight: 1.05 }, children: plan?.title || flow.ask }),
               jsx('div', {
                 className: 'monid-item',
                 style: { display: 'grid', gap: 7 },
                 children: flowBriefLines(flow.brief)
-                  .slice(0, 3)
-                  .map((part, index) => jsx('div', { dir: 'auto', style: { fontSize: 15, lineHeight: 1.45, color: 'var(--ui-text-secondary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: part }, index))
+                  .slice(0, full ? 2 : 3)
+                  .map((part, index) => jsx('div', { dir: 'auto', style: { fontSize: full ? 14 : 15, lineHeight: 1.45, color: 'var(--ui-text-secondary)', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }, children: part }, index))
               }),
               places
                 ? jsxs('div', {
@@ -4784,7 +4787,7 @@ function FlowSpreadPage({ flow }) {
                     children: [
                       jsx('div', { style: { ...S.eyebrow, color: places.kind.color }, children: places.quote.label || 'Found' }),
                       jsx('div', {
-                        style: { display: 'grid', gridTemplateColumns: `repeat(${places.top.images.length}, minmax(0, 1fr))`, gap: 8, height: 132 },
+                        style: { display: 'grid', gridTemplateColumns: `repeat(${places.top.images.length}, minmax(0, 1fr))`, gap: 8, height: full ? 112 : 132 },
                         children: places.top.images.map((src, index) =>
                           jsxs(
                             'div',
@@ -4817,7 +4820,7 @@ function FlowSpreadPage({ flow }) {
               extras.length
                 ? jsx('div', {
                     className: 'monid-item',
-                    style: { display: 'grid', gridTemplateColumns: `repeat(${extras.length}, minmax(0, 1fr))`, gridTemplateRows: 'minmax(0, 1fr)', gap: 8, height: 190, overflow: 'hidden' },
+                    style: { display: 'grid', gridTemplateColumns: `repeat(${extras.length}, minmax(0, 1fr))`, gridTemplateRows: 'minmax(0, 1fr)', gap: 8, height: full ? 160 : 190, overflow: 'hidden' },
                     children: extras.map((item, index) =>
                       item.video
                         ? jsx('video', { src: item.url, autoPlay: true, muted: true, loop: true, playsInline: true, style: { width: '100%', height: '100%', minHeight: 0, objectFit: 'cover', borderRadius: 11, display: 'block' } }, index)
