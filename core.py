@@ -62,6 +62,21 @@ def _search_path() -> str:
     return os.pathsep.join(parts + [p for p in extra if p not in parts])
 
 
+# What the CLI is given from this process's environment. Hermes holds the person's provider keys
+# in its environment, and the monid CLI is a vendor package this plugin does not own, so it gets
+# only what it needs to start and to find its own key (under ~/.config/monid or XDG_CONFIG_HOME).
+_CLI_ENV_KEYS = ("HOME", "LANG", "XDG_CONFIG_HOME")
+_CLI_ENV_KEYS_WINDOWS = ("USERPROFILE", "APPDATA", "SYSTEMROOT")
+
+
+def _cli_env() -> dict[str, str]:
+    keys = _CLI_ENV_KEYS + (_CLI_ENV_KEYS_WINDOWS if os.name == "nt" else ())
+    env = {key: os.environ[key] for key in keys if os.environ.get(key)}
+    env["PATH"] = _search_path()
+    env["NO_COLOR"] = "1"
+    return env
+
+
 def cli_path() -> str | None:
     override = os.environ.get("MONID_CLI")
     if override and Path(override).is_file():
@@ -74,7 +89,7 @@ def cli(*args: str, timeout: int = CLI_TIMEOUT):
     exe = cli_path()
     if not exe:
         raise MonidError("CLI_MISSING", "The monid CLI is not installed.")
-    env = {**os.environ, "PATH": _search_path(), "NO_COLOR": "1"}
+    env = _cli_env()
     try:
         done = subprocess.run([exe, *args, "--json"], capture_output=True, text=True, timeout=timeout,
                               env=env, stdin=subprocess.DEVNULL)
@@ -125,7 +140,7 @@ def cli_version() -> str | None:
             return None
         try:
             out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10,
-                                 env={**os.environ, "PATH": _search_path(), "NO_COLOR": "1"},
+                                 env=_cli_env(),
                                  stdin=subprocess.DEVNULL).stdout
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -436,9 +451,18 @@ def estimate(price: dict | None, run_input: dict, max_results: int | None = None
 # Quotes
 # ---------------------------------------------------------------------------
 
+def _hermes_home() -> Path:
+    """The home of the profile this call runs for, asked fresh each time: one Hermes process can
+    serve several profiles, so the home it was launched with is not always the right one."""
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:  # outside Hermes, as in the tests
+        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+    return Path(get_hermes_home())
+
+
 def _home() -> Path:
-    home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    path = home / "plugin-data" / "hermes-monid" / "quotes"
+    path = _hermes_home() / "plugin-data" / "hermes-monid" / "quotes"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

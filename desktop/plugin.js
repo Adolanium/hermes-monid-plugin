@@ -39,6 +39,7 @@ import {
   Textarea,
   Tip,
   TRANSCRIPT_DIRECTIVE_AREA,
+  useTheme,
   useValue
 } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
@@ -391,21 +392,13 @@ const LOCKUP_PATHS = [
 ]
 const MONID_INK = { dark: 'rgb(255 255 255)', light: 'rgb(0 22 215)' }
 const NAV_ICON = 'monid-astrid'
-const $dark = atom(true)
 
 /**
- * Light text means a dark theme. The app sets its text colour below the body, so read it from
- * one of the app's own icons; the body alone answers "dark" in every theme.
+ * Whether the painted theme is dark, from the SDK. `renderedMode` is what is on screen, so a skin
+ * that keeps a bright surface in "dark" still gets the ink made for light grounds.
  */
-function readDark() {
-  if (typeof document === 'undefined') {
-    return true
-  }
-
-  const probe = document.querySelector('.codicon') || document.body
-  const ink = probe ? getComputedStyle(probe).color.match(/[\d.]+/g) : null
-
-  return ink ? (Number(ink[0]) + Number(ink[1]) + Number(ink[2])) / 3 > 128 : true
+function useDark() {
+  return useTheme().renderedMode === 'dark'
 }
 
 /**
@@ -456,7 +449,7 @@ ${delays}
 
 /** The Monid mark (the "Astrid"). */
 function Astrid({ size = 13 }) {
-  const dark = useValue($dark)
+  const dark = useDark()
 
   return jsx('svg', {
     width: size,
@@ -471,7 +464,7 @@ function Astrid({ size = 13 }) {
 
 /** The Monid lockup: wordmark, then the mark. The file is cropped to the ink, so the caller leaves the clear space. */
 function Lockup({ height = 18 }) {
-  const dark = useValue($dark)
+  const dark = useDark()
   const fill = dark ? MONID_INK.dark : MONID_INK.light
 
   return jsx('svg', {
@@ -951,7 +944,7 @@ function setupMessage(error) {
     case 'BACKEND':
       return 'The Monid plugin backend is not running. Enable the monid plugin for this profile and restart the gateway.'
     case 'CLI_MISSING':
-      return 'The monid CLI is not installed. Ask Hermes to set up Monid, or run: npm install -g @monid-ai/cli'
+      return 'The monid CLI is not installed. Ask Hermes to set up Monid, or run: npm install -g @monid-ai/cli@0.1.7'
     case 'NO_KEY':
       return 'No Monid API key is active. Create one, then run "monid keys add" in your own terminal.'
     default:
@@ -1306,7 +1299,7 @@ function TileMap({ items, active, onActive, height = 260 }) {
   const frame = useRef(null)
   const drag = useRef(null)
   const [width, setWidth] = useState(520)
-  const dark = useValue($dark)
+  const dark = useDark()
   const [view, setView] = useState(null)
   const [picked, setPicked] = useState(null)
 
@@ -4568,7 +4561,7 @@ const pageHeight = () => (typeof window === 'undefined' ? 800 : window.innerHeig
 function Spotlight() {
   const queue = useValue($spot)
   const tops = useValue($flowTops)
-  const dark = useValue($dark)
+  const dark = useDark()
   const [leaving, setLeaving] = useState(false)
   const [loadedSrc, setLoadedSrc] = useState(null)
   const item = queue[0]
@@ -4708,7 +4701,7 @@ function FlowSpread() {
 function FlowSpreadPage({ flow }) {
   const { plan, quotes, settled } = useFlowPlan(flow)
   const tops = useValue($flowTops)
-  const dark = useValue($dark)
+  const dark = useDark()
   const ink = flowInk(dark)
   const ran = quotes.filter(quote => quote.run && !isActive(quote.run) && quote.run.status === 'COMPLETED')
   const found = quotes.map(quote => ({ quote, top: tops[quote.run?.runId], kind: flowKind(quote) })).filter(cell => cell.top && !cell.top.loading)
@@ -4912,7 +4905,7 @@ function FlowBoard({ flow }) {
   const { plan, error, loaded, quotes } = useFlowPlan(flow)
   const saved = useValue($flows)
   const tops = useValue($flowTops)
-  const dark = useValue($dark)
+  const dark = useDark()
   const ink = flowInk(dark)
   const idle = flowRule(dark).replace(/1[06]%/, '46%')
   const scroller = useRef(null)
@@ -5774,18 +5767,13 @@ export default {
     watchUntil = 0
     seenStatus = new Map()
 
-    // The marks on the page and cards follow the theme: white on dark, Monid Blue on light.
     const navStyle = typeof document !== 'undefined' ? document.createElement('style') : null
-    const paintBrand = () => $dark.set(readDark())
 
     if (navStyle) {
       navStyle.textContent = navIconCss() + flowCss()
       navStyle.setAttribute('data-plugin', ID)
       document.head.appendChild(navStyle)
     }
-
-    paintBrand()
-    ctx.setInterval(paintBrand, 2000)
 
     ctx.onDispose(() => {
       navStyle?.remove()

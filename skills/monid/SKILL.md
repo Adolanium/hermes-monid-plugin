@@ -286,9 +286,10 @@ add a short takeaway. To show the results of an earlier run again, put
 `::monid-result{run="<run id>"}` alone on its own paragraph.
 
 **The run is checked.** The plugin blocks any call that would start a paid run (`monid run`, the
-`monid_run` tool) unless a quote for that provider and endpoint was confirmed. Write the provider
-and endpoint out in the command (`-p <provider> -e <endpoint>`), start one paid run per command,
-and treat one confirmation as one run. If a call comes back "Blocked by the Monid spend guard", do
+`monid_run` tool) unless a quote for that provider, endpoint and input was confirmed. Write the
+provider, endpoint and input out in the command (`-p <provider> -e <endpoint> -i '<body>'`, plus
+`--query`/`--path` when used, or `-f` with a JSON file that already exists), send exactly the
+quoted input, start one paid run per command, and treat one confirmation as one run. If a call comes back "Blocked by the Monid spend guard", do
 what the message says: quote, show the directive, wait. Never look for another way to start the
 run.
 

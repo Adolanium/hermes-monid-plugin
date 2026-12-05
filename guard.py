@@ -23,8 +23,10 @@ Hermes blocks a tool whose hook raises, so nothing in here may raise on an ordin
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
+from pathlib import Path
 
 from . import core
 
@@ -42,6 +44,16 @@ _RUN = re.compile(
 _PROVIDER = re.compile(r"""(?:(?<![\w-])-p|--provider)["']?[\s,=]+["']?([A-Za-z0-9][A-Za-z0-9._-]*)""")
 _ENDPOINT = re.compile(r"""(?:(?<![\w-])-e|--endpoint)["']?[\s,=]+["']?(/[^\s"',;|&)]*)""")
 _RUN_ID = re.compile(r"\b[0-9A-HJKMNP-TV-Z]{26}\b")
+# The parts of a run's input, as `monid run` takes them: the body (-i, or -f for a file), --query
+# and --path, each a JSON object. The separator also allows the argv form: "-i", '{...}'.
+_SEP = r"""["']?(?:\s*,\s*|\s+|=)"""
+_INPUT_FLAGS = {
+    "body": re.compile(r"(?<![\w-])(?:-i|--input)(?![\w-])" + _SEP),
+    "file": re.compile(r"(?<![\w-])(?:-f|--input-file)(?![\w-])" + _SEP),
+    "queryParams": re.compile(r"(?<![\w-])--query(?![\w-])" + _SEP),
+    "pathParams": re.compile(r"(?<![\w-])--path(?![\w-])" + _SEP),
+}
+INPUT_FILE_MAX = 1_000_000
 
 
 def _strings(value, out: list[str], budget: list[int]) -> None:
@@ -63,6 +75,101 @@ _EXEC_TOOLS = {"terminal", "execute_code"}
 _EXEC_HINTS = ("terminal", "shell", "bash", "exec_command", "run_command")
 
 
+def _command_part(segment: str) -> str:
+    """The run's own words: up to the first unquoted ``;``, ``|`` or ``&``, so a flag on the next
+    command is not read as part of this run."""
+    quote = None
+    index = 0
+    while index < len(segment):
+        char = segment[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 1
+            elif char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char in ";|&":
+            return segment[:index]
+        index += 1
+    return segment
+
+
+def _word(text: str) -> str | None:
+    """One shell or argv word at the start of ``text``: quoted (single quotes literal, double quotes
+    with backslash escapes, as in a shell or a Python string) or bare. None when a quote never ends."""
+    if not text:
+        return None
+    quote = text[0]
+    if quote not in "'\"":
+        bare = re.match(r"[^\s;|&)\]]+", text)
+        return bare.group(0) if bare else None
+    out = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote == '"' and index + 1 < len(text):
+            out.append(text[index + 1])
+            index += 2
+            continue
+        if char == quote:
+            return "".join(out)
+        out.append(char)
+        index += 1
+    return None
+
+
+def _flag_value(segment: str, flag: re.Pattern) -> tuple[bool, str | None]:
+    """(given, value) for the last time ``flag`` appears, as the CLI keeps the last one."""
+    hits = list(flag.finditer(segment))
+    if not hits:
+        return False, None
+    return True, _word(segment[hits[-1].end():])
+
+
+def _json_object(text: str | None):
+    try:
+        value = json.loads(text) if text is not None else None
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _read_input_file(name: str, workdir) -> str | None:
+    path = Path(os.path.expanduser(name))
+    if not path.is_absolute():
+        base = workdir if isinstance(workdir, str) and workdir else os.getcwd()
+        path = Path(os.path.expanduser(base)) / path
+    try:
+        if path.stat().st_size > INPUT_FILE_MAX:
+            return None
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def _shell_input(segment: str, workdir) -> dict | None:
+    """The input a shell `monid run` sends, in the shape a quote keeps, or None when it cannot be
+    read from the command (not JSON, built at run time, or a file that cannot be read now)."""
+    segment = _command_part(segment)
+    parts = {}
+    given, body = _flag_value(segment, _INPUT_FLAGS["body"])
+    if not given:
+        given, name = _flag_value(segment, _INPUT_FLAGS["file"])
+        body = _read_input_file(name, workdir) if given and name else None
+    if given:
+        parts["body"] = _json_object(body)
+        if parts["body"] is None:
+            return None
+    for key in ("queryParams", "pathParams"):
+        given, raw = _flag_value(segment, _INPUT_FLAGS[key])
+        if given:
+            parts[key] = _json_object(raw)
+            if parts[key] is None:
+                return None
+    return core.clean_input(parts)
+
+
 def _runs_commands(name: str) -> bool:
     lowered = name.lower()
     return lowered in _EXEC_TOOLS or (not lowered.startswith("browser") and any(h in lowered for h in _EXEC_HINTS))
@@ -78,7 +185,7 @@ def find_run(tool_name: str, args) -> dict | None:
         if provider in FREE_PROVIDERS:
             return None
         return {"provider": provider, "endpoint": str(args.get("endpoint") or "") or None, "count": 1,
-                "input": core.clean_input(args.get("input")), "exact": True}
+                "input": core.clean_input(args.get("input"))}
     if not _runs_commands(name):
         # Anything else only carries text: a search, a note, a message. Words in it start nothing.
         return None
@@ -97,11 +204,13 @@ def find_run(tool_name: str, args) -> dict | None:
         segment = blob[hit.end():end]
         provider = _PROVIDER.search(segment)
         endpoint = _ENDPOINT.search(segment)
-        runs.append((provider.group(1) if provider else None, endpoint.group(1) if endpoint else None))
+        runs.append((provider.group(1) if provider else None, endpoint.group(1) if endpoint else None, segment))
     paid = [run for run in runs if run[0] not in FREE_PROVIDERS]
     if not paid:
         return None
-    return {"provider": paid[0][0], "endpoint": paid[0][1], "count": len(paid), "input": None, "exact": False}
+    workdir = args.get("workdir") if isinstance(args, dict) else None
+    return {"provider": paid[0][0], "endpoint": paid[0][1], "count": len(paid),
+            "input": _shell_input(paid[0][2], workdir)}
 
 
 def _quotes() -> list[dict]:
@@ -177,20 +286,25 @@ def decide(tool_name: str, args, session_id: str = "") -> dict | None:
         return _block("Blocked by the Monid spend guard: write the provider and endpoint out in the "
                       "command (-p <provider> -e <endpoint>) so the run can be matched to its quote. "
                       "If there is no quote yet, call monid_quote first.")
+    if run["input"] is None:
+        return _block("Blocked by the Monid spend guard: the run's input could not be read from the "
+                      "command, so it cannot be matched to its quote. Write it out as JSON in the command "
+                      "(-i '<body>', --query '<json>', --path '<json>'), or pass -f with a JSON file that "
+                      "already exists. If there is no quote yet, call monid_quote first.")
 
     now = time.time()
     mine = [q for q in _quotes()
             if q.get("provider") == run["provider"] and q.get("endpoint") == run["endpoint"]
             and _same_session(q, session_id)]
     mine.sort(key=lambda q: float(q.get("decidedAt") or q.get("createdAt") or 0), reverse=True)
-    if run["exact"]:
-        # The MCP tool hands over the input itself, so it has to be the input that was quoted.
-        # A plan step whose input comes from an earlier step was quoted before that input existed.
-        # A step quoted with this exact input goes first, so it is not spent on a pending one.
-        same = [q for q in mine if not q.get("inputPending") and (q.get("input") or {}) == run["input"]]
-        pending = [q for q in mine if q.get("inputPending")]
-        mine = ([q for q in same if not q.get("usedAt")] + pending + [q for q in same if q.get("usedAt")]
-                or [dict(q, _input_differs=True) for q in mine])
+    # The run has to send the input that was quoted, through the MCP tool or the shell alike, so a
+    # confirmed card cannot be spent on a larger run. A plan step whose input comes from an earlier
+    # step was quoted before that input existed. A step quoted with this exact input goes first, so
+    # it is not spent on a pending one.
+    same = [q for q in mine if not q.get("inputPending") and (q.get("input") or {}) == run["input"]]
+    pending = [q for q in mine if q.get("inputPending")]
+    mine = ([q for q in same if not q.get("usedAt")] + pending + [q for q in same if q.get("usedAt")]
+            or [dict(q, _input_differs=True) for q in mine])
 
     fresh = [q for q in mine if not q.get("usedAt") and q.get("state") != "dismissed"]
     for quote in fresh:

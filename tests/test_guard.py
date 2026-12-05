@@ -172,6 +172,41 @@ class Decisions(unittest.TestCase):
         call["input"] = {"body": {"maxItems": 10}}
         self.assertIsNone(guard.pre_tool_call("mcp__monid__monid_run", call))
 
+    def test_the_shell_must_send_the_quoted_input(self):
+        self.quote("confirmed", run_input={"body": {"maxItems": 10}})
+        bigger = guard.pre_tool_call(*shell(RUN.replace('{"maxItems":10}', '{"maxItems":5000}')))
+        self.assertEqual(self.action(bigger), "block")
+        self.assertIn("not the one that was quoted", bigger["message"])
+        self.assertIsNone(guard.pre_tool_call(*shell('monid run -p apify -e /apidojo/tweet-scraper -i "{\\"maxItems\\": 10}"')))
+
+    def test_the_shell_input_is_read_from_query_path_and_argv(self):
+        self.quote("confirmed", run_input={"body": {"a": 1}, "queryParams": {"limit": 3}, "pathParams": {"id": "x"}})
+        command = ("monid run -p apify -e /apidojo/tweet-scraper --path '{\"id\":\"x\"}' --query '{\"limit\":3}' "
+                   "-i '{\"a\":1}' -w 60 && jq --query '{}' out.json")
+        self.assertIsNone(guard.pre_tool_call(*shell(command)))
+        self.quote("confirmed", run_input={"body": {"maxItems": 10}})
+        code = ('import subprocess\nsubprocess.run(["monid", "run", "-p", "apify", "-e", "/apidojo/tweet-scraper",\n'
+                '                "-i", \'{"maxItems": 10}\'])')
+        self.assertIsNone(guard.pre_tool_call("execute_code", {"code": code}))
+
+    def test_the_shell_input_file_is_read(self):
+        self.quote("confirmed", run_input={"body": {"maxItems": 10}})
+        folder = Path(self.home.name)
+        (folder / "params.json").write_text('{"maxItems": 500}', encoding="utf-8")
+        command = "monid run -p apify -e /apidojo/tweet-scraper -f params.json -w 60"
+        self.assertEqual(self.action(guard.pre_tool_call("terminal", {"command": command, "workdir": str(folder)})), "block")
+        (folder / "params.json").write_text('{"maxItems": 10}', encoding="utf-8")
+        self.assertIsNone(guard.pre_tool_call("terminal", {"command": command, "workdir": str(folder)}))
+
+    def test_an_input_that_cannot_be_read_blocks(self):
+        self.quote("confirmed")
+        for command in ("monid run -p apify -e /apidojo/tweet-scraper -i \"$(cat params.json)\"",
+                        "monid run -p apify -e /apidojo/tweet-scraper -f /no/such/params.json",
+                        "monid run -p apify -e /apidojo/tweet-scraper -i '{\"maxItems\": 10'"):
+            result = guard.pre_tool_call(*shell(command))
+            self.assertEqual(self.action(result), "block", command)
+            self.assertIn("could not be read", result["message"], command)
+
     def test_other_tools_are_never_touched_even_when_the_store_is_broken(self):
         broken = guard._quotes
         guard._quotes = lambda: (_ for _ in ()).throw(RuntimeError("disk"))
@@ -262,8 +297,8 @@ class Decisions(unittest.TestCase):
         self.assertEqual(self.action(guard.pre_tool_call(*shell(RUN))), "approve")   # not confirmed yet
         core.create_plan  # the approve above spent step one; confirm what is left
         core.set_plan_state(plan["id"], "confirmed")
-        self.assertIsNone(guard.pre_tool_call(*shell(RUN)))
-        self.assertIsNone(guard.pre_tool_call(*shell("monid run -p apify -e /other/tool -i '{}'")))
+        self.assertIsNone(guard.pre_tool_call(*shell(RUN.replace('{"maxItems":10}', '{"maxItems":5}'))))
+        self.assertIsNone(guard.pre_tool_call(*shell("monid run -p apify -e /other/tool -i '{\"maxItems\": 2}'")))
         again = guard.pre_tool_call(*shell(RUN))
         self.assertEqual(self.action(again), "block")
 

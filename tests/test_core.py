@@ -243,5 +243,37 @@ class Quotes(unittest.TestCase):
         self.assertIsNone(core.quote_view("q_000000000000"))
 
 
+
+class Environment(unittest.TestCase):
+    def test_the_cli_gets_only_what_it_needs(self):
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.update({"OPENROUTER_API_KEY": "sk-secret", "ANTHROPIC_API_KEY": "sk-secret",
+                           "HOME": "/home/me", "LANG": "en_US.UTF-8", "XDG_CONFIG_HOME": "/home/me/.cfg"})
+        env = core._cli_env()
+        self.assertNotIn("OPENROUTER_API_KEY", env)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertEqual((env["HOME"], env["LANG"], env["XDG_CONFIG_HOME"], env["NO_COLOR"]),
+                         ("/home/me", "en_US.UTF-8", "/home/me/.cfg", "1"))
+        self.assertIn("PATH", env)
+        self.assertLessEqual(set(env), {"PATH", "HOME", "LANG", "XDG_CONFIG_HOME", "NO_COLOR",
+                                        "USERPROFILE", "APPDATA", "SYSTEMROOT"})
+
+    def test_the_home_is_asked_for_on_every_call(self):
+        first, second = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+        self.addCleanup(first.cleanup)
+        self.addCleanup(second.cleanup)
+        current = {"home": first.name}
+        fake = type(sys)("hermes_constants")
+        fake.get_hermes_home = lambda: Path(current["home"])
+        previous = sys.modules.get("hermes_constants")
+        sys.modules["hermes_constants"] = fake
+        self.addCleanup(lambda: sys.modules.pop("hermes_constants", None) if previous is None
+                        else sys.modules.__setitem__("hermes_constants", previous))
+        self.assertTrue(str(core._home()).startswith(first.name))
+        current["home"] = second.name
+        self.assertTrue(str(core._home()).startswith(second.name))
+        self.assertEqual(core._allowance_file().parent, Path(second.name) / "plugin-data" / "hermes-monid")
+
 if __name__ == "__main__":
     unittest.main()
