@@ -2,7 +2,9 @@
 
 Every route here is free: balance, run history, quotes, catalog search. Nothing in this file
 starts a paid run.
-Stopping a run is the one action, and it only happens when the person clicks Stop.
+Two things here act. Stopping a run, which only happens when the person clicks Stop. And the
+Social page's reads (``/social/run``), which start runs of tools Monid publishes at $0 per call:
+the price is read first, and a tool that is not free is not run (``core.run_free``).
 """
 
 from __future__ import annotations
@@ -259,3 +261,71 @@ def studio(kind: str = "image") -> dict:
         return {"options": core.studio_options(kind), "error": None}
     except core.MonidError as exc:
         return {"options": [], "error": exc.as_dict()}
+
+
+def _social():
+    name = "hermes_monid_social"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "social.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+_SOCIAL_PARAMS = ("query", "handle", "url", "id", "limit", "language")
+
+
+@router.get("/social/status")
+def social_status() -> dict:
+    """What the Social page can read, and how much of the free limit this machine has counted."""
+    core = _core()
+    out = _social().status(core)
+    out["cli"] = {"installed": core.cli_path() is not None}
+    return out
+
+
+@router.post("/social/run")
+def social_run(body: dict = Body(...)) -> dict:
+    """Start one read of Reddit, TikTok, YouTube or Instagram through a free Monid tool. This is
+    the one route that starts runs, and only $0 ones: ``core.run_free`` reads the published price
+    first and refuses anything else. It answers at once with a name to ask about again: a read
+    can take longer than the Desktop app waits for a route."""
+    core, social = _core(), _social()
+    params = {key: body.get(key) for key in _SOCIAL_PARAMS if body.get(key) is not None}
+    try:
+        found = social.begin(core, str(body.get("platform") or ""), str(body.get("action") or ""), params)
+        error = None
+    except core.MonidError as exc:
+        found, error = None, exc.as_dict()
+    return {"result": found, "error": error, "usage": social.status(core)["usage"]}
+
+
+@router.get("/social/runs/{run_id}")
+def social_result(run_id: str, platform: str = "", action: str = "") -> dict:
+    """Where a free read stands, or what it found. Reading a run is free."""
+    core, social = _core(), _social()
+    try:
+        found, error = social.result(core, platform, action, run_id), None
+    except core.MonidError as exc:
+        found, error = None, exc.as_dict()
+    return {"result": found, "error": error, "usage": social.status(core)["usage"]}
+
+
+@router.post("/social/picture")
+def social_picture(body: dict = Body(...)) -> dict:
+    """A TikTok thumbnail the page could not draw (HEIC), converted to one it can. Not a run."""
+    core, social = _core(), _social()
+    try:
+        return {"dataUrl": social.picture(core, str(body.get("url") or "")), "error": None}
+    except core.MonidError as exc:
+        return {"dataUrl": None, "error": exc.as_dict()}
+
+
+@router.post("/social/resume")
+def social_resume() -> dict:
+    """Switch free runs back on after one was charged. Only the person's click calls this."""
+    core = _core()
+    core.free_resume()
+    return {"ok": True, "usage": _social().status(core)["usage"]}

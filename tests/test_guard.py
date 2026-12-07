@@ -76,6 +76,98 @@ class Detection(unittest.TestCase):
         self.assertEqual((mixed["count"], mixed["provider"]), (1, "apify"))
 
 
+FREE_RUN = "monid run -p sft -e /free/reddit/search -i '{\"query\":\"ramen\",\"limit\":10}' -w 60 -o reddit.json"
+
+
+class FreeTools(unittest.TestCase):
+    """A run of a tool Monid publishes at $0 needs no quote. The price decides, not the name."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        self.previous = os.environ.get("HERMES_HOME")
+        os.environ["HERMES_HOME"] = self.home.name
+        self.saved = core.inspect
+        self.addCleanup(self.restore)
+        self.asked = []
+        self.prices = {"/free/reddit/search": {"type": "PER_CALL", "amount": {"value": 0, "currency": "USD"}},
+                       "/free/tiktok/search": {"type": "PER_CALL", "amount": {"value": 0.002, "currency": "USD"}},
+                       "/free/youtube/search": {"type": "PER_RESULT", "amount": {"value": 0, "currency": "USD"}}}
+
+        def inspect(provider, endpoint):
+            self.asked.append((provider, endpoint))
+            if endpoint not in self.prices:
+                raise core.MonidError("NOT_FOUND", "No such endpoint.")
+            return {"provider": provider, "endpoint": endpoint, "price": self.prices[endpoint]}
+
+        core.inspect = inspect
+
+    def restore(self):
+        core.inspect = self.saved
+        if self.previous is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = self.previous
+
+    def test_a_free_tool_runs_without_a_quote(self):
+        self.assertIsNone(guard.pre_tool_call("terminal", {"command": FREE_RUN}))
+        self.assertIsNone(guard.pre_tool_call("terminal", {"command": "cd /tmp && NO_COLOR=1 " + FREE_RUN}))
+        self.assertIsNone(guard.pre_tool_call("mcp__monid__monid_run", {
+            "provider": "sft", "endpoint": "/free/reddit/search", "input": {"body": {"query": "ramen"}}}))
+
+    def test_a_free_name_with_a_price_is_a_paid_run(self):
+        for endpoint in ("/free/tiktok/search", "/free/youtube/search", "/free/unknown/tool"):
+            command = f"monid run -p sft -e {endpoint} -i '{{\"query\":\"ramen\"}}'"
+            run = guard.find_run(*shell(command))
+            self.assertEqual((run["provider"], run["endpoint"]), ("sft", endpoint), endpoint)
+            self.assertEqual(guard.pre_tool_call("terminal", {"command": command})["action"], "block", endpoint)
+        self.assertIsNotNone(guard.find_run("mcp__monid__monid_run", {"provider": "sft", "endpoint": "/free/tiktok/search"}))
+
+    def test_a_free_path_on_another_provider_is_checked_the_same_way(self):
+        self.prices["/free/search"] = self.prices["/free/reddit/search"]
+        self.assertIsNone(guard.find_run(*shell("monid run -p exa -e /free/search -i '{\"q\":\"x\"}'")))
+        self.assertIsNotNone(guard.find_run(*shell("monid run -p exa -e /free/other -i '{\"q\":\"x\"}'")))
+
+    def test_naming_a_free_tool_first_does_not_cover_a_paid_one(self):
+        # The CLI keeps the last -p and -e, so this would run the paid tool.
+        hidden = "monid run -p sft -e /free/reddit/search -p apify -e /apidojo/tweet-scraper -i '{}'"
+        self.assertIsNotNone(guard.find_run(*shell(hidden)))
+        self.assertEqual(guard.pre_tool_call("terminal", {"command": hidden})["action"], "block")
+        self.assertIsNotNone(guard.find_run(*shell("monid run -p sft -e /free/reddit/search --endpoint /apidojo/x")))
+
+    def test_a_second_name_written_any_other_way_is_not_waved_through(self):
+        free = "monid run -p sft -e /free/reddit/search"
+        for hidden in (free + " -papify -e/apidojo/tweet-scraper",
+                       free + " --provider=apify",
+                       free + " -e/apidojo/tweet-scraper",
+                       "monid run -p sft$TOOL -e /free/reddit/search",
+                       "monid run -p sft -e /free/reddit/search$(cat path)",
+                       "monid run -p sft -e /free/reddit/search`cat path`",
+                       'monid run -p sft -e "/free/reddit/search$TAIL"'):
+            self.assertIsNotNone(guard.find_run(*shell(hidden)), hidden)
+            self.assertEqual(guard.pre_tool_call("terminal", {"command": hidden})["action"], "block", hidden)
+
+    def test_a_dollar_sign_inside_the_quoted_input_is_only_text(self):
+        self.assertIsNone(guard.find_run(*shell("monid run -p sft -e /free/reddit/search -i '{\"query\":\"$TSLA\"}'")))
+
+    def test_a_free_run_beside_a_paid_one_leaves_the_paid_one(self):
+        run = guard.find_run(*shell(FREE_RUN + " && " + RUN))
+        self.assertEqual((run["count"], run["provider"], run["endpoint"]), (1, "apify", "/apidojo/tweet-scraper"))
+
+    def test_a_paid_run_never_waits_on_a_price_lookup(self):
+        guard.find_run(*shell(RUN))
+        guard.find_run("mcp__monid__monid_run", {"provider": "apify", "endpoint": "/x"})
+        self.assertEqual(self.asked, [])
+
+    def test_a_lookup_that_breaks_means_paid(self):
+        def broken(provider, endpoint):
+            raise RuntimeError("boom")
+
+        core.inspect = broken
+        self.assertFalse(guard.published_free("sft", "/free/reddit/search"))
+        self.assertEqual(guard.pre_tool_call("terminal", {"command": FREE_RUN})["action"], "block")
+
+
 class Decisions(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()

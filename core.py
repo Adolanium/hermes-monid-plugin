@@ -1,9 +1,10 @@
-"""Shared by the agent tool (tools.py) and the Desktop backend (dashboard/plugin_api.py).
+"""Shared by the agent tools (tools.py) and the Desktop backend (dashboard/plugin_api.py).
 
 Three jobs:
 
-- run the ``monid`` CLI for calls that cost nothing (balance, runs, inspect). A paid run is never
-  started from here: ``monid run`` stays in the agent's turn, after the person said yes;
+- run the ``monid`` CLI for calls that cost nothing (balance, runs, inspect, and runs of tools
+  Monid publishes at $0: see ``run_free``). A paid run is never started from here: a paid
+  ``monid run`` stays in the agent's turn, after the person said yes;
 - turn an endpoint's price and the exact input into an estimate the person can read;
 - keep price quotes on disk so a card in the chat and the tool that made it see the same numbers.
 
@@ -12,6 +13,7 @@ The CLI holds the API key in its own config. This module never reads, stores or 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -227,6 +229,137 @@ def inspect(provider: str, endpoint: str) -> dict:
     detail = _cached(f"inspect:{provider}:{endpoint}", 60, lambda: cli("inspect", "-p", provider, "-e", endpoint))
     remember_times([detail])
     return detail
+
+
+# ---------------------------------------------------------------------------
+# Free runs
+# ---------------------------------------------------------------------------
+# Monid publishes some tools at $0 per call (the "Simple Free Tools" provider, and free tiers of
+# other tools). They are the only runs this plugin starts by itself, and only through run_free():
+# the endpoint's published price is read from Monid first and must be exactly nothing per call, or
+# nothing starts. A run that comes back with a charge anyway pauses free runs until the person has
+# looked at it. Everything that costs money still goes through a quote and the person's yes.
+
+FREE_RUN_TIMEOUT = 90
+# Monid answers free calls fired side by side with errors, so they go out one at a time: one at a
+# time in this process, and across processes too (the Desktop backend and the agent's own tool run
+# in different ones) where the system can lock a file.
+_free_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def _free_turn():
+    with _free_lock:
+        held = None
+        try:
+            import fcntl
+
+            held = open(_home().parent / "free-runs.lock", "a+")
+            fcntl.flock(held, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass  # no file locks here: the lock above still orders this process's own calls
+        try:
+            yield
+        finally:
+            if held is not None:
+                held.close()
+
+
+def is_free(price) -> bool:
+    """Whether a published price is exactly nothing per call, with nothing added on top."""
+    return (isinstance(price, dict) and price.get("type") == "PER_CALL" and _amount(price) == 0.0
+            and not price.get("tiers") and not price.get("variants") and not price.get("flatFee"))
+
+
+def _free_file() -> Path:
+    return _home().parent / "free-runs.json"
+
+
+def free_paused() -> dict | None:
+    """Why free runs are paused, or None when they are not."""
+    try:
+        data = json.loads(_free_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    paused = data.get("paused") if isinstance(data, dict) else None
+    return paused if isinstance(paused, dict) else None
+
+
+def free_resume() -> None:
+    try:
+        _free_file().unlink()
+    except OSError:
+        pass
+
+
+def run_charge(run: dict) -> float | None:
+    """What a run was charged, from either place Monid reports it."""
+    billing = run.get("billing") if isinstance(run.get("billing"), dict) else {}
+    for holder in (run.get("cost"), billing.get("reportedCost")):
+        value = holder.get("value") if isinstance(holder, dict) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    return None
+
+
+def free_settle(run: dict) -> None:
+    """Called with every free run this plugin started: a charge on one pauses free runs."""
+    charge = run_charge(run)
+    if charge is not None and charge > 0:
+        _write(_free_file(), {"paused": {"at": time.time(), "runId": run.get("runId"), "charge": charge,
+                                         "provider": run.get("provider"), "endpoint": run.get("endpoint")}})
+
+
+def run_free(provider: str, endpoint: str, run_input) -> dict:
+    """Start a run that costs nothing, and return the run as Monid reports it.
+
+    The price is read with ``inspect`` (free) right before the call; anything but $0 per call is
+    refused here, so this cannot start a paid run whatever it is handed. An endpoint that answers
+    at once returns the finished run; a slower one returns a run to poll with ``run_detail``.
+    """
+    paused = free_paused()
+    if paused:
+        raise MonidError("FREE_PAUSED", "Free runs are paused: one was charged. Look at it in the Monid pane, "
+                                        "then switch free runs back on.")
+    detail = inspect(provider, endpoint)
+    if not is_free(detail.get("price")):
+        raise MonidError("NOT_FREE", f"{provider} {endpoint} is not free any more, so it was not run. "
+                                     "Quote it in a chat instead.")
+    payload = clean_input(run_input)
+    if len(json.dumps(payload, ensure_ascii=False)) > 4000:
+        raise MonidError("BAD_INPUT", "That input is too long.")
+    exe = cli_path()
+    if not exe:
+        raise MonidError("CLI_MISSING", "The monid CLI is not installed.")
+    command = [exe, "run", "-p", provider, "-e", endpoint]
+    for flag, part in (("-i", "body"), ("--query", "queryParams"), ("--path", "pathParams")):
+        if payload.get(part):
+            command += [flag, json.dumps(payload[part], ensure_ascii=False)]
+    with _free_turn():
+        try:
+            done = subprocess.run(command + ["--json"], capture_output=True, text=True, timeout=FREE_RUN_TIMEOUT,
+                                  env=_cli_env(), stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            raise MonidError("TIMEOUT", "Monid did not answer in time.") from None
+        except OSError as exc:
+            raise MonidError("CLI_FAILED", f"Could not start the monid CLI: {exc}") from None
+    try:
+        run = json.loads((done.stdout or "").strip())
+    except ValueError:
+        run = None
+    # A run the provider answered with an error (nothing matched: 404) still comes back as a run,
+    # with a failing exit code. It is a result to read, not a failure of the call.
+    if isinstance(run, dict) and run.get("runId") and run.get("status"):
+        free_settle(run)
+        return run
+    if isinstance(run, dict) and isinstance(run.get("error"), dict):
+        err = run["error"]
+        raise MonidError(str(err.get("code") or "ERROR"), str(err.get("message") or "Monid returned an error."))
+    detail_lines = (done.stderr or done.stdout or "").strip().splitlines()
+    message = detail_lines[-1][:300] if detail_lines else "The monid CLI failed."
+    lowered = message.lower()
+    code = "NO_KEY" if "api key" in lowered or "unauthorized" in lowered or "401" in lowered else "CLI_FAILED"
+    raise MonidError(code, message)
 
 
 def recent_tools(limit: int = 50) -> list[dict]:

@@ -1,23 +1,26 @@
 name: hermes-monid
-version: "0.8.1"
+version: "0.9.0"
 description: >-
   Community Monid integration for Hermes Desktop and CLI: Flow parallel visual
   board, Studio side-by-side image and video model compare, Find a tool catalog
-  and input forms, inline quote and plan cards, interactive OpenStreetMap
+  and input forms, Social listening on Reddit, TikTok and YouTube through
+  Monid's free tools, inline quote and plan cards, interactive OpenStreetMap
   results, runs pane, status-bar balance chip, and code-enforced spend-guard
-  hooks. Discovery, inspection, and planning are free; runs are pay-per-call
-  from your prepaid Monid balance. Unofficial community plugin; not affiliated
-  with Monid or Nous Research. Derived from monid.
+  hooks. Discovery, inspection, planning, and the $0 social reads are free;
+  every other run is pay-per-call from your prepaid Monid balance. Unofficial
+  community plugin; not affiliated with Monid or Nous Research. Derived from
+  monid.
 author: Adolanium
 manifest_version: 2
 api_version: 1
 license: MIT
 homepage: https://github.com/Adolanium/hermes-monid-plugin
 requires_hermes: ">=0.22.6"
-tags: [tools, scraping, search, enrichment, media]
+tags: [tools, scraping, search, enrichment, media, social]
 provides_tools:
   - monid_quote   # free: prices a run from Monid's published price; never starts one (tools.py)
   - monid_plan    # free: prices several runs as one plan the person confirms once
+  - monid_social  # free: reads Reddit, TikTok, YouTube and Instagram through Monid's $0 tools; refuses anything priced
 provides_hooks:
   - pre_tool_call    # spend guard: no paid Monid run without a confirmed quote (guard.py)
   - post_tool_call   # a run that never started gives its confirmation back

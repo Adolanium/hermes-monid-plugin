@@ -17,6 +17,11 @@ It is a guard against a skipped step, not a sandbox: a command built to hide wha
 scope. It reads only the tools that can start a process; a search or a message that merely contains
 the words `monid run` is not a run. Free calls (discover, inspect, balance, runs, the sfs file store) are never touched.
 
+A run of a tool Monid publishes at $0 per call (its free social and search tools) needs no quote:
+there is nothing to confirm. That is decided by the price Monid reports for the endpoint at that
+moment, never by the endpoint's name, and anything short of a clear "$0 per call" is treated as
+paid.
+
 Hermes blocks a tool whose hook raises, so nothing in here may raise on an ordinary call.
 """
 
@@ -34,6 +39,7 @@ CONFIRM_WINDOW = 10 * 60   # how long a click on Run stays good for
 PLAN_WINDOW = 20 * 60      # a plan runs its steps one after another, so its yes lasts longer
 RELEASE_WINDOW = 3 * 60    # a run that never started gives its confirmation back within this
 FREE_PROVIDERS = {"sfs"}   # the workspace file store: signing an upload or a download is free
+FREE_TIER_PROVIDERS = {"sft"}   # Monid's own free tools; their price is still read before a pass
 
 # `monid run`, `npx @monid-ai/cli run`, the CLI's own script run through node
 # (`node .../@monid-ai/cli/dist/index.js run`), and the argv form scripts use: ["monid", "run", ...].
@@ -175,6 +181,42 @@ def _runs_commands(name: str) -> bool:
     return lowered in _EXEC_TOOLS or (not lowered.startswith("browser") and any(h in lowered for h in _EXEC_HINTS))
 
 
+def published_free(provider, endpoint) -> bool:
+    """Whether Monid publishes this endpoint at $0 per call right now.
+
+    Only asked for the tools Monid offers as free (its ``sft`` provider and ``/free/`` paths), so
+    an ordinary paid run is not held up by a lookup. No CLI, no answer, or any price at all is a
+    "no", and the run needs a quote like any other. Never raises: a hook that raises blocks."""
+    try:
+        if not provider or not endpoint:
+            return False
+        if provider not in FREE_TIER_PROVIDERS and not str(endpoint).startswith("/free/"):
+            return False
+        return core.is_free(core.inspect(str(provider), str(endpoint)).get("price"))
+    except Exception:
+        return False
+
+
+_ANY_PROVIDER = re.compile(r"(?<![\w-])-p|--provider")
+_ANY_ENDPOINT = re.compile(r"(?<![\w-])-e|--endpoint")
+_SINGLE_QUOTED = re.compile(r"'[^']*'")
+
+
+def _named_once(segment: str) -> bool:
+    """One provider and one endpoint in the run's own words, written out plainly.
+
+    The CLI keeps the last of a repeated flag, so a run that names two is not waved through on the
+    first. That counts every way of writing the flag, the attached `-papify` included, and a name
+    the shell would fill in (`$tool`, a backtick) is not a name this can vouch for. Anything
+    unclear is simply not a free pass: the run then needs a quote like any other."""
+    words = _command_part(segment)
+    if len(_ANY_PROVIDER.findall(words)) != 1 or len(_ANY_ENDPOINT.findall(words)) != 1:
+        return False
+    if len(_PROVIDER.findall(words)) != 1 or len(_ENDPOINT.findall(words)) != 1:
+        return False
+    return not re.search(r"[$`]", _SINGLE_QUOTED.sub("", words))
+
+
 def find_run(tool_name: str, args) -> dict | None:
     """The paid run this tool call would start, or None. ``provider``/``endpoint`` are None when
     the call does not spell them out."""
@@ -182,9 +224,10 @@ def find_run(tool_name: str, args) -> dict | None:
     if name.endswith("monid_run"):
         args = args if isinstance(args, dict) else {}
         provider = str(args.get("provider") or "") or None
-        if provider in FREE_PROVIDERS:
+        endpoint = str(args.get("endpoint") or "") or None
+        if provider in FREE_PROVIDERS or published_free(provider, endpoint):
             return None
-        return {"provider": provider, "endpoint": str(args.get("endpoint") or "") or None, "count": 1,
+        return {"provider": provider, "endpoint": endpoint, "count": 1,
                 "input": core.clean_input(args.get("input"))}
     if not _runs_commands(name):
         # Anything else only carries text: a search, a note, a message. Words in it start nothing.
@@ -205,7 +248,8 @@ def find_run(tool_name: str, args) -> dict | None:
         provider = _PROVIDER.search(segment)
         endpoint = _ENDPOINT.search(segment)
         runs.append((provider.group(1) if provider else None, endpoint.group(1) if endpoint else None, segment))
-    paid = [run for run in runs if run[0] not in FREE_PROVIDERS]
+    paid = [run for run in runs if run[0] not in FREE_PROVIDERS
+            and not (_named_once(run[2]) and published_free(run[0], run[1]))]
     if not paid:
         return None
     workdir = args.get("workdir") if isinstance(args, dict) else None
