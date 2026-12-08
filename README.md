@@ -19,7 +19,7 @@
   A community plugin that connects Hermes Agent and Hermes Desktop to 4,300+ third-party tools and APIs from 111+ providers through Monid: maps, local reviews, web search and scraping, market data, live news, people and company enrichment, and image, video, and voice models.
   Discovery, schema inspection, and planning are free, and so is reading Reddit, TikTok, and YouTube through Monid's Free Social API. Paid runs are pay-per-call from one prepaid Monid balance with no per-provider sign-ups or subscriptions, and nothing paid runs until you approve.
 
-  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.0</sub>
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.2</sub>
 
   <br /><br />
 
