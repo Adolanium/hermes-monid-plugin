@@ -173,11 +173,12 @@ def _cached(key: str, ttl: float, load):
 
 def cli_version() -> str | None:
     def load():
-        exe = cli_path()
-        if not exe:
+        try:
+            argv = cli_argv(["--version"])
+        except MonidError:
             return None
         try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10,
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=10,
                                  env=_cli_env(),
                                  stdin=subprocess.DEVNULL).stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -364,16 +365,14 @@ def run_free(provider: str, endpoint: str, run_input) -> dict:
     payload = clean_input(run_input)
     if len(json.dumps(payload, ensure_ascii=False)) > 4000:
         raise MonidError("BAD_INPUT", "That input is too long.")
-    exe = cli_path()
-    if not exe:
-        raise MonidError("CLI_MISSING", "The monid CLI is not installed.")
-    command = [exe, "run", "-p", provider, "-e", endpoint]
+    args = ["run", "-p", provider, "-e", endpoint]
     for flag, part in (("-i", "body"), ("--query", "queryParams"), ("--path", "pathParams")):
         if payload.get(part):
-            command += [flag, json.dumps(payload[part], ensure_ascii=False)]
+            args += [flag, json.dumps(payload[part], ensure_ascii=False)]
+    command = cli_argv([*args, "--json"])
     with _free_turn():
         try:
-            done = subprocess.run(command + ["--json"], capture_output=True, text=True, timeout=FREE_RUN_TIMEOUT,
+            done = subprocess.run(command, capture_output=True, text=True, timeout=FREE_RUN_TIMEOUT,
                                   env=_cli_env(), stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise MonidError("TIMEOUT", "Monid did not answer in time.") from None

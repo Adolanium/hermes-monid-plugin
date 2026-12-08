@@ -5,6 +5,7 @@ spawning that file from a process with no console attached answers "Access is de
 node starts, so the plugin runs node on the package entry instead.
 """
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -118,3 +119,47 @@ class Spawn(unittest.TestCase):
         with self.node(), mock.patch.object(core.subprocess, "run", side_effect=fake_run):
             core.cli("balance")
         self.assertEqual(seen["argv"], [NODE, str(root / "dist" / "index.js"), "balance", "--json"])
+
+    def test_the_version_check_spends_the_same_command_line(self):
+        root = self.package({"monid": "dist/index.js"})
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+
+            class Done:
+                stdout = "0.2.0\n"
+
+            return Done()
+
+        core._cache.clear()
+        self.addCleanup(core._cache.clear)
+        with self.node(), mock.patch.object(core.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(core.cli_version(), "0.2.0")
+        self.assertEqual(seen["argv"], [NODE, str(root / "dist" / "index.js"), "--version"])
+
+    def test_a_free_run_spends_the_same_command_line(self):
+        root = self.package({"monid": "dist/index.js"})
+        seen = {}
+        free = {"type": "PER_CALL", "amount": {"value": 0, "currency": "USD"}}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+
+            class Done:
+                returncode = 0
+                stdout = json.dumps({"runId": "run_abcdefgh01", "status": "COMPLETED",
+                                     "cost": {"value": 0, "currency": "USD"}})
+                stderr = ""
+
+            return Done()
+
+        with (self.node(),
+              mock.patch.object(core, "free_paused", return_value=None),
+              mock.patch.object(core, "inspect", return_value={"price": free}),
+              mock.patch.object(core, "_free_turn", return_value=contextlib.nullcontext()),
+              mock.patch.object(core.subprocess, "run", side_effect=fake_run)):
+            core.run_free("sft", "/free/reddit/search", {"body": {"query": "ramen"}})
+        self.assertEqual(seen["argv"][:2], [NODE, str(root / "dist" / "index.js")])
+        self.assertEqual(seen["argv"][2:6], ["run", "-p", "sft", "-e"])
+        self.assertEqual(seen["argv"][-1], "--json")
