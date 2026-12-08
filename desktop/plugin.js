@@ -958,13 +958,19 @@ function QuoteCard({ id, sessionId }) {
 // Setup notice, shared by the pane and the chip's popover
 // ---------------------------------------------------------------------------
 
+/** The monid CLI says "no key" as NO_KEY (0.1.x) or AUTH_FAILED (0.2.x). Both mean: create a key and add it. */
+function needsKey(error) {
+  return error?.code === 'NO_KEY' || error?.code === 'AUTH_FAILED'
+}
+
 function setupMessage(error) {
   switch (error?.code) {
     case 'BACKEND':
-      return 'The Monid plugin backend is not running. Enable the monid plugin for this profile and restart the gateway.'
+      return 'The Monid plugin backend is not running. Enable the monid plugin for this profile, then restart Hermes.'
     case 'CLI_MISSING':
       return 'The monid CLI is not installed. Ask Hermes to set up Monid, or run: npm install -g @monid-ai/cli@0.1.7'
     case 'NO_KEY':
+    case 'AUTH_FAILED':
       return 'No Monid API key is active. Create one, then run "monid keys add" in your own terminal.'
     default:
       return error?.message || 'Monid is not available.'
@@ -976,7 +982,7 @@ function Setup({ error }) {
     style: { display: 'grid', gap: 8, padding: 14, fontSize: 12, ...S.soft },
     children: [
       jsx('div', { children: setupMessage(error) }),
-      error?.code === 'NO_KEY'
+      needsKey(error)
         ? jsx('div', {
             children: jsx(Button, {
               size: 'xs',
@@ -1160,7 +1166,7 @@ function WalletChip() {
   const [open, setOpen] = useState(false)
   const now = useNow(Boolean(spend) && Date.now() - spend.at < 6000)
 
-  if (!overview || (overview.error && !overview.wallet && overview.error.code !== 'NO_KEY')) {
+  if (!overview || (overview.error && !overview.wallet && !needsKey(overview.error))) {
     // Not set up, or the backend half is off: stay out of the status bar.
     return null
   }
@@ -1168,7 +1174,7 @@ function WalletChip() {
   const runs = overview.runs ?? []
   const active = runs.filter(isActive).length
   const fresh = spend && now - spend.at < 6000
-  const needsKey = !overview.wallet
+  const noWallet = !overview.wallet
 
   return jsxs(Popover, {
     open,
@@ -1200,7 +1206,7 @@ function WalletChip() {
           },
           children: [
             jsx(Astrid, { size: 12 }),
-            jsx('span', { children: needsKey ? 'Monid' : fresh ? `−${money(spend.amount)}` : money(overview.wallet.balance) }),
+            jsx('span', { children: noWallet ? 'Monid' : fresh ? `−${money(spend.amount)}` : money(overview.wallet.balance) }),
             active ? jsx('span', { children: `· ${active} running` }) : null
           ]
         })
@@ -1209,7 +1215,7 @@ function WalletChip() {
         align: 'end',
         side: 'top',
         style: { width: 320, padding: 0, maxHeight: 420, overflow: 'hidden', display: 'flex', flexDirection: 'column' },
-        children: needsKey
+        children: noWallet
           ? jsx(Setup, { error: overview.error })
           : [
               jsx(BalanceHeader, { wallet: overview.wallet, runs }, 'head'),
@@ -8026,7 +8032,8 @@ function CatalogPage() {
               children: [
                 jsx('div', { style: { padding: '2px 0 12px' }, children: jsx(Lockup, { height: 20 }) }),
                 jsxs('div', {
-                  style: { ...S.row, gap: 4 },
+                  // A narrow page (the side panel open beside it) wraps the tabs instead of breaking a label.
+                  style: { ...S.row, gap: 4, flexWrap: 'wrap', rowGap: 2 },
                   children: [
                     ['find', 'Find a tool'],
                     ['studio', 'Studio'],
@@ -8055,6 +8062,7 @@ function CatalogPage() {
                           fontSize: 22,
                           fontWeight: 650,
                           letterSpacing: '-0.02em',
+                          whiteSpace: 'nowrap',
                           color: (catalog.tab || 'find') === tab ? 'var(--ui-text-primary)' : 'var(--ui-text-tertiary)'
                         },
                         children: label
