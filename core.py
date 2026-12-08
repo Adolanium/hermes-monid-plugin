@@ -86,14 +86,50 @@ def cli_path() -> str | None:
     return shutil.which("monid", path=_search_path())
 
 
-def cli(*args: str, timeout: int = CLI_TIMEOUT):
-    """Run ``monid <args> --json`` and return the parsed output."""
+def _npm_entry(exe: str) -> str | None:
+    """The package's JS entry when ``exe`` is an npm shim.
+
+    npm puts a ``monid.cmd`` wrapper next to the package. That wrapper runs ``title`` and then
+    ``node``; in a process with no console attached — the Hermes gateway and the Desktop app
+    both are — cmd.exe answers "Access is denied." before node ever starts. Spawning node on the
+    entry script skips the wrapper, so one code path works from the agent and the Desktop backend.
+
+    The extension is the whole test, not ``os.name``: a ``.cmd`` path only appears where npm wrote
+    one, and a POSIX install has no such file to find.
+    """
+    if not str(exe).lower().endswith((".cmd", ".bat")):
+        return None
+    root = Path(exe).resolve().parent / "node_modules" / "@monid-ai" / "cli"
+    try:
+        meta = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    bin_field = meta.get("bin")
+    entry = bin_field.get("monid") if isinstance(bin_field, dict) else bin_field
+    if not isinstance(entry, str) or not entry:
+        return None
+    script = (root / entry).resolve()
+    return str(script) if script.is_file() else None
+
+
+def cli_argv(args: list[str]) -> list[str]:
+    """The full command line for one CLI call: shim-free where a shim cannot be spawned."""
     exe = cli_path()
     if not exe:
         raise MonidError("CLI_MISSING", "The monid CLI is not installed.")
+    entry = _npm_entry(exe)
+    if entry:
+        node = shutil.which("node", path=_search_path())
+        if node:
+            return [node, entry, *args]
+    return [str(exe), *args]
+
+
+def cli(*args: str, timeout: int = CLI_TIMEOUT):
+    """Run ``monid <args> --json`` and return the parsed output."""
     env = _cli_env()
     try:
-        done = subprocess.run([exe, *args, "--json"], capture_output=True, text=True, timeout=timeout,
+        done = subprocess.run(cli_argv([*args, "--json"]), capture_output=True, text=True, timeout=timeout,
                               env=env, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise MonidError("TIMEOUT", "Monid did not answer in time.") from None
@@ -137,11 +173,12 @@ def _cached(key: str, ttl: float, load):
 
 def cli_version() -> str | None:
     def load():
-        exe = cli_path()
-        if not exe:
+        try:
+            argv = cli_argv(["--version"])
+        except MonidError:
             return None
         try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10,
+            out = subprocess.run(argv, capture_output=True, text=True, timeout=10,
                                  env=_cli_env(),
                                  stdin=subprocess.DEVNULL).stdout
         except (OSError, subprocess.TimeoutExpired):
@@ -328,16 +365,14 @@ def run_free(provider: str, endpoint: str, run_input) -> dict:
     payload = clean_input(run_input)
     if len(json.dumps(payload, ensure_ascii=False)) > 4000:
         raise MonidError("BAD_INPUT", "That input is too long.")
-    exe = cli_path()
-    if not exe:
-        raise MonidError("CLI_MISSING", "The monid CLI is not installed.")
-    command = [exe, "run", "-p", provider, "-e", endpoint]
+    args = ["run", "-p", provider, "-e", endpoint]
     for flag, part in (("-i", "body"), ("--query", "queryParams"), ("--path", "pathParams")):
         if payload.get(part):
-            command += [flag, json.dumps(payload[part], ensure_ascii=False)]
+            args += [flag, json.dumps(payload[part], ensure_ascii=False)]
+    command = cli_argv([*args, "--json"])
     with _free_turn():
         try:
-            done = subprocess.run(command + ["--json"], capture_output=True, text=True, timeout=FREE_RUN_TIMEOUT,
+            done = subprocess.run(command, capture_output=True, text=True, timeout=FREE_RUN_TIMEOUT,
                                   env=_cli_env(), stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             raise MonidError("TIMEOUT", "Monid did not answer in time.") from None
