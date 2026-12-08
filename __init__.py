@@ -12,7 +12,7 @@ social tools), which run without a quote because there is nothing to spend.
 The skill registers as ``hermes-monid:monid`` and is loaded explicitly with
 ``skill_view("hermes-monid:monid")``. It drives either the ``monid`` CLI (works
 with the built-in terminal tool, no Hermes configuration needed) or the
-hosted Monid MCP server (``mcp_servers.monid`` with ``auth: oauth``).
+hosted Monid MCP server (``mcp_servers.monid`` with ``auth: oauth`` and ``trust: untrusted``).
 
 The plugin adds three free tools. ``monid_quote`` and ``monid_plan`` price
 runs from each endpoint's published price and exact input. ``monid_social``

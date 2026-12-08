@@ -117,7 +117,10 @@ mcp_servers:
   monid:
     url: https://mcp.monid.ai/v1
     auth: oauth
+    trust: untrusted
 ```
+
+`trust: untrusted` is there because the server's `monid_run` spends your Monid balance: with it, Hermes asks you before every `monid_*` call instead of relying on the skill's instructions alone.
 
 ## Pricing, disclosure, and privacy
 
@@ -189,7 +192,7 @@ Keep every Hermes-specific security deviation below intact on any sync:
 | Where | Hermes deviation to keep |
 | --- | --- |
 | frontmatter `description`, §5, §13.1 | Narrow trigger: load only when the user explicitly asks for Monid, never for ordinary searches or fetches. |
-| §1.1 | Hermes connect instructions: CLI out of the box, MCP via `mcp_servers.monid` with `auth: oauth` and `hermes mcp login monid`. |
+| §1.1 | Hermes connect instructions: CLI out of the box, MCP via `mcp_servers.monid` with `auth: oauth`, `trust: untrusted` and `hermes mcp login monid`. |
 | §3.1 | Exact npm pin `npm install -g @monid-ai/cli@<exact version>`, never `@latest` or `^`. |
 | §3.2, §12 | User runs `monid keys add` in their own terminal. Never ask to paste a key into chat. |
 | §3.3 | No self-update: never fetch or overwrite the skill file at runtime. |

@@ -54,10 +54,13 @@ mcp_servers:
   monid:
     url: https://mcp.monid.ai/v1
     auth: oauth
+    trust: untrusted
 ```
 
 then runs `hermes mcp login monid`. It uses OAuth — no API key to paste. The
-`monid_*` tools appear in the next session. Offer these steps to the user;
+`monid_*` tools appear in the next session. Keep `trust: untrusted`: the
+server's `monid_run` spends the user's balance, so Hermes asks them before
+every `monid_*` call rather than relying on this skill alone. Offer these steps to the user;
 do not edit their config or start the OAuth flow without their agreement.
 
 ---
