@@ -1161,6 +1161,8 @@ function RunsPane() {
  * contribution: the redesign keeps a right-placed plugin pane on every page (Hermes Market and
  * Settings included), and closing a plugin's only pane turns the plugin off.
  */
+let closeRuns = null
+
 function openRuns() {
   if (typeof host.openWorkspace !== 'function') {
     host.navigate(PAGE)
@@ -1168,7 +1170,9 @@ function openRuns() {
     return
   }
 
-  host.openWorkspace('hermes-monid:runs', {
+  // The tab renders this load's state: when the plugin is turned off or reloaded, it closes with it
+  // (see the dispose in register) rather than standing on a "Loading Monid…" nothing refreshes.
+  closeRuns = host.openWorkspace('hermes-monid:runs', {
     title: 'Monid',
     surface: 'tool-panel',
     minWidth: '18rem',
@@ -8319,6 +8323,18 @@ export default {
     }
 
     ctx.onDispose(() => {
+      const close = closeRuns
+
+      closeRuns = null
+
+      if (typeof close === 'function') {
+        try {
+          close()
+        } catch {
+          // The host may have closed the tab already.
+        }
+      }
+
       navStyle?.remove()
       flowSeq += 1
       $flow.set(FLOW_START)
