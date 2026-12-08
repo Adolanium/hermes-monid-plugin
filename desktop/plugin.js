@@ -1154,6 +1154,29 @@ function RunsPane() {
   })
 }
 
+/**
+ * The runs view opens on demand, as one tab: in the redesigned shell it docks into the right-hand
+ * side panel beside Overview (`surface: 'tool-panel'`); classic, and hosts without that option,
+ * open it as a workspace tab. Opening it again re-fronts the same tab. It is not a standing `panes`
+ * contribution: the redesign keeps a right-placed plugin pane on every page (Hermes Market and
+ * Settings included), and closing a plugin's only pane turns the plugin off.
+ */
+function openRuns() {
+  if (typeof host.openWorkspace !== 'function') {
+    host.navigate(PAGE)
+
+    return
+  }
+
+  host.openWorkspace('hermes-monid:runs', {
+    title: 'Monid',
+    surface: 'tool-panel',
+    minWidth: '18rem',
+    tabLead: () => jsx(Astrid, { size: 12 }),
+    render: () => jsx(RunsPane, {})
+  })
+}
+
 // ---------------------------------------------------------------------------
 // Status-bar chip
 // ---------------------------------------------------------------------------
@@ -1232,8 +1255,23 @@ function WalletChip() {
               jsx(
                 'div',
                 {
-                  style: { padding: '6px 8px', borderTop: line },
-                  children: jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => os?.openExternal?.(DASHBOARD), children: 'Open the Monid dashboard' })
+                  style: { ...S.row, gap: 4, padding: '6px 8px', borderTop: line },
+                  children: [
+                    jsx(
+                      Button,
+                      {
+                        size: 'xs',
+                        variant: 'ghost',
+                        onClick: () => {
+                          setOpen(false)
+                          openRuns()
+                        },
+                        children: 'All runs'
+                      },
+                      'runs'
+                    ),
+                    jsx(Button, { size: 'xs', variant: 'ghost', onClick: () => os?.openExternal?.(DASHBOARD), children: 'Open the Monid dashboard' }, 'dashboard')
+                  ]
                 },
                 'foot'
               )
@@ -8103,7 +8141,8 @@ function CatalogPage() {
                         }
                       },
                       children: $private.get() ? 'Show amounts' : 'Hide amounts'
-                    })
+                    }),
+                    jsx(Button, { size: 'xs', variant: 'text', onClick: openRuns, children: 'Runs' })
                   ]
                 })
               : null
@@ -8393,13 +8432,6 @@ export default {
         data: { render: ({ sessionId }) => jsx(SessionSpend, { sessionId }) }
       },
       {
-        id: 'runs',
-        area: 'panes',
-        title: 'Monid',
-        data: { placement: 'right', width: '300px' },
-        render: () => jsx(RunsPane, {})
-      },
-      {
         id: 'chip',
         area: STATUSBAR_AREAS.right,
         order: 75,
@@ -8438,6 +8470,16 @@ export default {
             $catalog.set({ ...$catalog.get(), tab: 'social', open: null, result: null, comparing: false })
             host.navigate(PAGE)
           }
+        }
+      },
+      {
+        id: 'show-runs',
+        area: PALETTE_AREA,
+        data: {
+          id: 'monid.runs',
+          label: 'Monid: Show balance and runs',
+          keywords: ['monid', 'balance', 'wallet', 'runs', 'spend', 'pane'],
+          run: openRuns
         }
       },
       {

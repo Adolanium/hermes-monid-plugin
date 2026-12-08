@@ -19,7 +19,7 @@
   A community plugin that connects Hermes Agent and Hermes Desktop to 4,300+ third-party tools and APIs from 111+ providers through Monid: maps, local reviews, web search and scraping, market data, live news, people and company enrichment, and image, video, and voice models.
   Discovery, schema inspection, and planning are free, and so is reading Reddit, TikTok, and YouTube through Monid's Free Social API. Paid runs are pay-per-call from one prepaid Monid balance with no per-provider sign-ups or subscriptions, and nothing paid runs until you approve.
 
-  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.2</sub>
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.3</sub>
 
   <br /><br />
 
@@ -81,7 +81,7 @@ Open **Find a tool** to see endpoints your workspace has already used (with **Us
 
 - **Pay-per-call pricing with upfront quotes.** Searching tools, inspecting schemas, and planning a Flow are free. Each paid run draws per call from your prepaid Monid balance and reports its actual charge when finished.
 - **Per-chat allowances.** Under any quote card you can let that chat spend up to `$0.01`, `$0.05`, or `$0.25` without asking for 24 hours (capped at `$5`). Anything open-ended or above what remains still asks first.
-- **Monid pane and status chip.** Track your balance, recent runs, live progress against typical run times, and stop stoppable runs mid-flight. Toggle **Hide amounts** at any time to mask prices, balances, and spend charts while screen sharing.
+- **Monid runs view and status chip.** The chip sits in the status bar (in the redesigned Hermes Desktop, also under **Settings → System** while that bar is collapsed); **All runs** in its popover, **Runs** on the Monid page, or ⌘K → **Monid: Show balance and runs** opens the runs view beside the chat. Track your balance, recent runs, live progress against typical run times, and stop stoppable runs mid-flight. Toggle **Hide amounts** at any time to mask prices, balances, and spend charts while screen sharing.
 
 ## Install
 
