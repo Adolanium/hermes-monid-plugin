@@ -19,7 +19,7 @@
   A community plugin that connects Hermes Agent and Hermes Desktop to 4,300+ third-party tools and APIs from 111+ providers through Monid: maps, local reviews, web search and scraping, market data, live news, people and company enrichment, and image, video, and voice models.
   Discovery, schema inspection, and planning are free, and so is reading Reddit, TikTok, and YouTube through Monid's Free Social API. Paid runs are pay-per-call from one prepaid Monid balance with no per-provider sign-ups or subscriptions, and nothing paid runs until you approve.
 
-  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.4</sub>
+  <sub>POWERED BY <a href="https://github.com/NousResearch/hermes-agent">HERMES AGENT</a> &nbsp;·&nbsp; COMMUNITY THIRD-PARTY PLUGIN &nbsp;·&nbsp; VERSION 0.9.5</sub>
 
   <br /><br />
 
@@ -35,7 +35,7 @@
 
 ## Powered by Hermes
 
-Monid for Hermes is a community-built integration for [Hermes Desktop](https://github.com/NousResearch/hermes-agent) and the Hermes CLI. It bundles the Monid skill (`hermes-monid:monid`), two free quoting tools (`monid_quote` and `monid_plan`), a free social reader (`monid_social`), local spend-guard hooks (`pre_tool_call` and `post_tool_call`), and native Hermes Desktop surfaces built on the Hermes plugin SDK.
+Monid for Hermes is a community-built integration for [Hermes Desktop](https://github.com/NousResearch/hermes-agent) and the Hermes CLI. It bundles the Monid skill (`hermes-monid:monid`), two free quoting tools (`monid_quote` and `monid_plan`), a free social reader (`monid_social`), local spend-guard hooks (`tool.before_call` and `tool.finished`), and native Hermes Desktop surfaces built on the Hermes plugin SDK.
 
 Instead of configuring dozens of separate API keys, accounts, and MCP servers, your Hermes agent discovers and runs tools at runtime from one Monid workspace while showing you what will run and what it will cost before anything executes.
 
@@ -85,7 +85,7 @@ Open **Find a tool** to see endpoints your workspace has already used (with **Us
 
 ## Install
 
-From the command line:
+Monid for Hermes needs Hermes 1.1.0 or newer. From the command line:
 
 ```sh
 hermes plugins install Adolanium/hermes-monid-plugin
@@ -140,23 +140,24 @@ Monid ([monid.ai](https://monid.ai)) is a **paid third-party tool marketplace**.
 - **Hidden session in Social.** **Have Hermes read it** starts a hidden Hermes session with a digest of the posts on screen and asks for a short brief. It is told to use no tools, and any approval prompt inside it is denied.
 - **Hidden sessions in Flow.** Planning and running a Flow in Hermes Desktop starts a hidden Hermes session (`session.create` with `hidden: true`, `prompt.submit`, 4-minute planning timeout, 20-minute run timeout). Any Hermes approval prompt inside that hidden session is automatically denied. Planning runs only free `monid discover`, `monid inspect`, and `monid_plan` calls; paid steps run only after you click **Run**. If a step fails on its input before charging and Hermes re-plans using only the same provider/endpoint tools at the same or lower max estimated cost, Flow retries up to two times automatically; if tools change or the max estimate rises, it stops and asks for confirmation again.
 - **Local Desktop backend.** `dashboard/plugin_api.py` runs free read-only `monid` CLI commands (`balance`, `runs list`, `runs get`, `inspect`, `discover`) to power the Desktop views, polling every two minutes while open (every three seconds while a run is in flight). It calls `monid runs stop` only when you click **Stop**. It calls `monid run` only for the Social tab's free reads, after checking that the published price is $0, and never for a priced tool. A free read is started on a background thread and the page asks for its result, because Hermes Desktop gives a plugin route 30 seconds and a Reddit read can take a minute.
-- **Spend guard hooks.** `guard.py` registers `pre_tool_call` and `post_tool_call` locally and inspects tool arguments for paid Monid runs (`monid run` in shell or script calls, or `monid_run` via MCP). Confirmed quote cards pass once, unconfirmed quotes route to Hermes's approval prompt, and unquoted runs are blocked. A run of a tool Monid publishes at exactly $0 per call passes without a quote: the guard reads the published price itself, goes by the price and not the endpoint's name, and treats anything it cannot read, or any command that names a tool in more than one way, as paid. It is a guard against skipped quotes, not a sandbox. Because it inspects shell arguments, any terminal command containing the literal words `monid run` is stopped as well.
+- **Spend guard hooks.** `guard.py` listens to `tool.before_call` and `tool.finished` locally and inspects tool arguments for paid Monid runs (`monid run` in shell or script calls, or `monid_run` via MCP). A confirmed quote card covers one run, however often the call is repeated, unconfirmed quotes route to Hermes's approval prompt, and unquoted runs are blocked. A run of a tool Monid publishes at exactly $0 per call passes without a quote: the guard reads the published price itself, goes by the price and not the endpoint's name, and treats anything it cannot read, or any command that names a tool in more than one way, as paid. It is a guard against skipped quotes, not a sandbox. Because it inspects shell arguments, any terminal command containing the literal words `monid run` is stopped as well.
 - **Allowances and telemetry.** Per-chat allowances are created only by you, stored under `<hermes home>/plugin-data/hermes-monid/allowances.json`, expire after 24 hours, and are capped at `$5`. Pinned tools, quiet mode (`Hide amounts`), saved flows, recent Social topics, and the Social watchlist with its scans stay in Hermes Desktop's local plugin storage (`ctx.storage`). The plugin has no server of its own and sends no telemetry.
 
 ## What is in this repo
 
 ```text
 plugin.yaml               Hermes native plugin manifest (name: hermes-monid)
-__init__.py               register(ctx): monid_quote, monid_plan, monid_social, guard hooks, and hermes-monid:monid skill
+__init__.py               The plugin: monid_quote, monid_plan, monid_social, guard hooks, and hermes-monid:monid skill
 tools.py                  monid_quote and monid_plan price runs without running them; monid_social reads the free social tools
 guard.py                  Spend guard hooks blocking unquoted paid runs
+sdk_tools.py              Declares a tool from its JSON Schema with the Hermes plugin SDK
 results.py                Shapes tool outputs for rich result cards
 social.py                 Free Social API: builds each tool's input, shapes posts, comments, profiles, and transcripts, counts the free limit
 core.py                   CLI calls, price estimates, local quote store, and the $0-only runner
 dashboard/plugin_api.py   Local backend for Hermes Desktop (/api/plugins/hermes-monid/)
 desktop/plugin.js         Hermes Desktop UI: Flow, Studio, Find a tool, Social, quote cards, pane, and balance chip
 skills/monid/SKILL.md     Monid agent skill adapted for Hermes
-tests/                    Unit tests for price estimates, quote store, results, spend guard, and the free social tools (offline)
+tests/                    Unit tests for price estimates, quote store, results, spend guard, the free social tools, and the guard inside Hermes (offline)
 ```
 
 ## Development and checks
@@ -169,7 +170,7 @@ ln -s "$PWD" ~/.hermes/plugins/hermes-monid
 
 Add `hermes-monid` to `plugins.enabled` in `~/.hermes/config.yaml`, restart the gateway, and switch the plugin on under **Capabilities > Plugins**. A linked checkout hot-reloads `desktop/plugin.js` on save.
 
-Run tests and Hermes plugin validation:
+Run tests and Hermes plugin validation. The tests need Hermes 1.1.0 or newer in the same Python environment:
 
 ```sh
 python3 -m unittest discover tests

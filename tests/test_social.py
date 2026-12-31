@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextvars import ContextVar
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,8 +84,8 @@ class WithFakeCli(unittest.TestCase):
         exe = self.bin / "monid"
         exe.write_text(FAKE.format(python=sys.executable))
         exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
-        self.saved = {key: os.environ.get(key) for key in ("HERMES_HOME", "MONID_CLI")}
-        os.environ["HERMES_HOME"] = self.home.name
+        self.saved = os.environ.get("MONID_CLI")
+        core.use_data_dir(lambda: Path(self.home.name) / "plugin-data" / "hermes-monid")
         os.environ["MONID_CLI"] = str(exe)
         self.addCleanup(self.restore)
         core._cache.clear()
@@ -92,11 +93,10 @@ class WithFakeCli(unittest.TestCase):
         self.state({SEARCH: SEARCH_DETAIL}, {})
 
     def restore(self):
-        for key, value in self.saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+        if self.saved is None:
+            os.environ.pop("MONID_CLI", None)
+        else:
+            os.environ["MONID_CLI"] = self.saved
         core._cache.clear()
 
     def state(self, inspect=None, run=None, runs=None):
@@ -480,6 +480,19 @@ class Calls(WithFakeCli):
         self.assertEqual(out["items"][0]["title"], "Best ramen")
         self.assertEqual(social.usage(core)["hour"]["used"], 1)
 
+    def test_a_read_begun_for_one_profile_is_counted_there(self):
+        self.state(run={"*": {"stdout": run_doc(SEARCH, {"posts": [{"id": "1", "title": "Best ramen"}]})}})
+        asked, other = (Path(self.home.name) / name for name in ("asked", "other"))
+        folder = ContextVar("folder")
+        core.use_data_dir(folder.get)
+        folder.set(asked / "data")
+        first = social.begin(core, "reddit", "search", {"query": "ramen"})
+        folder.set(other / "data")   # the next request is for another profile
+        self.assertTrue(self._settled(first["runId"])["done"])
+        self.assertEqual(social.usage(core)["hour"]["used"], 0)
+        folder.set(asked / "data")
+        self.assertEqual(social.usage(core)["hour"]["used"], 1)
+
     def test_a_read_begun_for_the_page_reports_its_failure_when_asked(self):
         self.state(run={"*": {"stdout": {"error": {"code": "RATE_LIMITED", "message": "Rate limited on sft /free/reddit/search. Retry after 37s."}}, "exit": 1}})
         first = social.begin(core, "reddit", "search", {"query": "ramen"})
@@ -519,6 +532,10 @@ tools = importlib.import_module("monid_pkg_for_social.tools")
 
 class AgentTool(WithFakeCli):
     """``monid_social`` and the free answer of ``monid_quote``, as the agent calls them."""
+
+    def setUp(self):
+        super().setUp()
+        tools.core.use_data_dir(lambda: Path(self.home.name) / "plugin-data" / "hermes-monid")
 
     def state(self, *args, **kwargs):
         super().state(*args, **kwargs)

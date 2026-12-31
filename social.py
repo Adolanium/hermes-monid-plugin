@@ -27,6 +27,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextvars import copy_context
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -834,7 +835,8 @@ def begin(core, platform: str, action: str, params: dict) -> dict:
             job["error"] = core.MonidError("ERROR", str(exc)[:200] or "The read failed.")
 
     _jobs[name] = job
-    threading.Thread(target=work, name="monid-free-read", daemon=True).start()
+    # In the request's context: it holds the folder of the profile that asked, and a new thread has none.
+    threading.Thread(target=copy_context().run, args=(work,), name="monid-free-read", daemon=True).start()
     return {"runId": name, "platform": platform, "action": action, "kind": KIND[action],
             "status": "STARTING", "done": False}
 

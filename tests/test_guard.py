@@ -3,7 +3,6 @@
 import importlib
 import importlib.util
 import json
-import os
 import sys
 import tempfile
 import time
@@ -85,8 +84,7 @@ class FreeTools(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
-        self.previous = os.environ.get("HERMES_HOME")
-        os.environ["HERMES_HOME"] = self.home.name
+        core.use_data_dir(lambda: Path(self.home.name) / "plugin-data" / "hermes-monid")
         self.saved = core.inspect
         self.addCleanup(self.restore)
         self.asked = []
@@ -104,10 +102,6 @@ class FreeTools(unittest.TestCase):
 
     def restore(self):
         core.inspect = self.saved
-        if self.previous is None:
-            os.environ.pop("HERMES_HOME", None)
-        else:
-            os.environ["HERMES_HOME"] = self.previous
 
     def test_a_free_tool_runs_without_a_quote(self):
         self.assertIsNone(guard.pre_tool_call("terminal", {"command": FREE_RUN}))
@@ -172,8 +166,7 @@ class Decisions(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
-        self.previous = os.environ.get("HERMES_HOME")
-        os.environ["HERMES_HOME"] = self.home.name
+        core.use_data_dir(lambda: Path(self.home.name) / "plugin-data" / "hermes-monid")
         self.addCleanup(self.restore)
         self.saved = (core.inspect, core.balance, core.runs)
         core.inspect = lambda provider, endpoint: {
@@ -184,10 +177,6 @@ class Decisions(unittest.TestCase):
 
     def restore(self):
         core.inspect, core.balance, core.runs = self.saved
-        if self.previous is None:
-            os.environ.pop("HERMES_HOME", None)
-        else:
-            os.environ["HERMES_HOME"] = self.previous
 
     def quote(self, state=None, session=None, endpoint="/apidojo/tweet-scraper", run_input=None):
         quote = core.create_quote("apify", endpoint, run_input or {"body": {"maxItems": 10}}, session_id=session)
