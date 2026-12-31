@@ -1,5 +1,5 @@
 name: hermes-monid
-version: 0.9.4
+version: 0.9.5
 description: >-
   Community Monid integration for Hermes Desktop and CLI: Flow parallel visual
   board, Studio side-by-side image and video model compare, Find a tool catalog
@@ -15,14 +15,14 @@ manifest_version: 2
 api_version: 1
 license: MIT
 homepage: https://github.com/Adolanium/hermes-monid-plugin
-requires_hermes: ">=0.22.6"
+requires_hermes: ">=1.1.0"
 tags: [tools, scraping, search, enrichment, media, social]
 provides_tools:
-  - monid_quote   # free: prices a run from Monid's published price; never starts one (tools.py)
   - monid_plan    # free: prices several runs as one plan the person confirms once
+  - monid_quote   # free: prices a run from Monid's published price; never starts one (tools.py)
   - monid_social  # free: reads Reddit, TikTok, YouTube and Instagram through Monid's $0 tools; refuses anything priced
 provides_hooks:
-  - pre_tool_call    # spend guard: no paid Monid run without a confirmed quote (guard.py)
   - post_tool_call   # a run that never started gives its confirmation back
+  - pre_tool_call    # spend guard: no paid Monid run without a confirmed quote (guard.py)
 provides_middleware: []
 requires_env: []

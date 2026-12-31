@@ -24,33 +24,36 @@ recent runs, and a balance chip in the status bar. Those surfaces read through
 runs it starts itself are the free social reads, and each one is refused unless
 Monid reports its price as exactly $0 per call at that moment (``core.run_free``).
 
-A ``pre_tool_call`` hook (``guard.py``) enforces the confirmation: a tool call
+A ``tool.before_call`` hook (``guard.py``) enforces the confirmation: a tool call
 that would start a paid Monid run is blocked, or sent to Hermes's approval
 prompt, unless its quote was confirmed.
 """
 
-from pathlib import Path
+from hermes_sdk import Plugin, SetupContext
 
-_SKILL_MD = Path(__file__).parent / "skills" / "monid" / "SKILL.md"
+from . import core
+from .guard import declare_guard
+from .tools import declare_tools, use_events
+
+plugin = Plugin()
+# monid_quote and monid_plan price a run and never start one; monid_social starts only $0 runs (see tools.py).
+declare_tools(plugin)
+# The spend guard: a paid run without a confirmed quote does not start (see guard.py).
+declare_guard(plugin)
+plugin.skill(
+    "monid",
+    "skills/monid/SKILL.md",
+    description=(
+        "Monid connects the agent to third-party tools and APIs "
+        "(search, scraping, people/company data, social media, media "
+        "generation) paid per call from the user's Monid balance, plus a "
+        "set of free social tools. Load only when the user explicitly asks "
+        "to use Monid."
+    ),
+)
 
 
-def register(ctx):
-    from .tools import register_tools
-
-    from .guard import register_guard
-
-    # monid_quote and monid_plan price a run and never start one; monid_social starts only $0 runs (see tools.py).
-    register_tools(ctx)
-    # The spend guard: a paid run without a confirmed quote does not start (see guard.py).
-    register_guard(ctx)
-    ctx.register_skill(
-        "monid",
-        _SKILL_MD,
-        description=(
-            "Monid connects the agent to third-party tools and APIs "
-            "(search, scraping, people/company data, social media, media "
-            "generation) paid per call from the user's Monid balance, plus a "
-            "set of free social tools. Load only when the user explicitly asks "
-            "to use Monid."
-        ),
-    )
+@plugin.setup
+def _setup(ctx: SetupContext) -> None:
+    core.use_data_dir(lambda: ctx.services.data_dir)
+    use_events(ctx.services.events.emit)

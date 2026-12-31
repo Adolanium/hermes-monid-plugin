@@ -11,25 +11,54 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, HTTPException
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
 
-def _core():
-    name = "hermes_monid_core"
-    module = sys.modules.get(name)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "core.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
+def _load(module_name: str):
+    """One of the plugin's own modules. Hermes runs this file again after an update, and a copy from
+    before it must not answer then, so each is loaded afresh."""
+    name = f"hermes_monid_{module_name}"
+    spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / f"{module_name}.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
     return module
 
 
-router = APIRouter()
+shared, results, social = _load("core"), _load("results"), _load("social")
+
+# The data folder of the profile the current request is for. ``_core`` sets it.
+_folder: ContextVar[Path] = ContextVar("monid_data_dir")
+shared.use_data_dir(_folder.get)
+
+routes = APIRouter()
+
+
+class _Backend:
+    """Hermes mounts the router ``build_router`` returns."""
+
+    dashboard = None
+
+    def build_router(self, dashboard):
+        self.dashboard = dashboard
+        return routes
+
+
+dashboard_backend = _Backend()
+
+
+def _core():
+    """core.py, working in the folder of the profile this request is for. Every route starts here."""
+    try:
+        _folder.set(dashboard_backend.dashboard.services.data_dir)
+    except RuntimeError as exc:  # the plugin is not switched on in that profile
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return shared
 
 
 def _slim(run: dict) -> dict:
@@ -42,7 +71,7 @@ def _slim(run: dict) -> dict:
     return out
 
 
-@router.get("/overview")
+@routes.get("/overview")
 def overview(limit: int = 20) -> dict:
     """Everything the status-bar chip and the runs pane draw, in one call."""
     core = _core()
@@ -80,7 +109,7 @@ def overview(limit: int = 20) -> dict:
     return out
 
 
-@router.get("/quotes/{quote_id}")
+@routes.get("/quotes/{quote_id}")
 def quote(quote_id: str) -> dict:
     core = _core()
     try:
@@ -92,7 +121,7 @@ def quote(quote_id: str) -> dict:
     return {"quote": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such quote."}}
 
 
-@router.post("/quotes/{quote_id}/state")
+@routes.post("/quotes/{quote_id}/state")
 def quote_state(quote_id: str, body: dict = Body(...)) -> dict:
     core = _core()
     try:
@@ -102,7 +131,7 @@ def quote_state(quote_id: str, body: dict = Body(...)) -> dict:
     return {"quote": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such quote."}}
 
 
-@router.post("/runs/{run_id}/stop")
+@routes.post("/runs/{run_id}/stop")
 def stop(run_id: str) -> dict:
     core = _core()
     try:
@@ -119,7 +148,7 @@ def _tool(item: dict) -> dict:
                                           "docUrl", "notes", "input")}
 
 
-@router.get("/discover")
+@routes.get("/discover")
 def discover(q: str = "", limit: int = 24) -> dict:
     core = _core()
     try:
@@ -132,7 +161,7 @@ def discover(q: str = "", limit: int = 24) -> dict:
     return {"results": results, "query": found.get("query") or q, "error": None}
 
 
-@router.post("/inspect")
+@routes.post("/inspect")
 def inspect(body: dict = Body(...)) -> dict:
     core = _core()
     try:
@@ -145,7 +174,7 @@ def inspect(body: dict = Body(...)) -> dict:
     return {"tool": tool, "error": None}
 
 
-@router.post("/estimate")
+@routes.post("/estimate")
 def estimate(body: dict = Body(...)) -> dict:
     """What an input would cost, without storing a quote. The page calls it as the form changes."""
     core = _core()
@@ -156,7 +185,7 @@ def estimate(body: dict = Body(...)) -> dict:
     return {"estimate": core.estimate(detail.get("price"), core.clean_input(body.get("input"))), "error": None}
 
 
-@router.get("/recent")
+@routes.get("/recent")
 def recent() -> dict:
     """The tools this workspace has already used, for the page's starting view."""
     core = _core()
@@ -166,7 +195,7 @@ def recent() -> dict:
         return {"tools": [], "error": exc.as_dict()}
 
 
-@router.get("/runs/{run_id}/input")
+@routes.get("/runs/{run_id}/input")
 def past_input(run_id: str) -> dict:
     """What a past run was sent, so "Use again" can fill the form with it."""
     core = _core()
@@ -176,28 +205,17 @@ def past_input(run_id: str) -> dict:
         return {"input": None, "error": exc.as_dict()}
 
 
-def _results():
-    name = "hermes_monid_results"
-    module = sys.modules.get(name)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "results.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return module
-
-
-@router.get("/runs/{run_id}/result")
+@routes.get("/runs/{run_id}/result")
 def result(run_id: str) -> dict:
     """A finished run's output, shaped for the result card. Reading a past run is free."""
     core = _core()
     try:
-        return {"result": core._run_result(run_id, _results()), "error": None}
+        return {"result": core._run_result(run_id, results), "error": None}
     except core.MonidError as exc:
         return {"result": None, "error": exc.as_dict()}
 
 
-@router.get("/spend")
+@routes.get("/spend")
 def spend() -> dict:
     core = _core()
     try:
@@ -206,7 +224,7 @@ def spend() -> dict:
         return {"spend": None, "error": exc.as_dict()}
 
 
-@router.post("/quotes/{quote_id}/allowance")
+@routes.post("/quotes/{quote_id}/allowance")
 def allowance(quote_id: str, body: dict = Body(...)) -> dict:
     """Set what the quote's chat may spend without asking. 0 clears it."""
     core = _core()
@@ -219,7 +237,7 @@ def allowance(quote_id: str, body: dict = Body(...)) -> dict:
         return {"allowance": None, "error": exc.as_dict()}
 
 
-@router.post("/allowance/clear")
+@routes.post("/allowance/clear")
 def clear_allowance(body: dict = Body(...)) -> dict:
     core = _core()
     try:
@@ -229,7 +247,7 @@ def clear_allowance(body: dict = Body(...)) -> dict:
         return {"ok": False, "error": exc.as_dict()}
 
 
-@router.get("/plans/{plan_id}")
+@routes.get("/plans/{plan_id}")
 def plan(plan_id: str) -> dict:
     core = _core()
     try:
@@ -243,7 +261,7 @@ def plan(plan_id: str) -> dict:
     return {"plan": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such plan."}}
 
 
-@router.post("/plans/{plan_id}/state")
+@routes.post("/plans/{plan_id}/state")
 def plan_state(plan_id: str, body: dict = Body(...)) -> dict:
     core = _core()
     try:
@@ -253,7 +271,7 @@ def plan_state(plan_id: str, body: dict = Body(...)) -> dict:
     return {"plan": found, "error": None if found else {"code": "NOT_FOUND", "message": "No such plan."}}
 
 
-@router.get("/studio/options")
+@routes.get("/studio/options")
 def studio(kind: str = "image") -> dict:
     """The generation models the studio can offer for a prompt, each with its price. Free."""
     core = _core()
@@ -263,36 +281,25 @@ def studio(kind: str = "image") -> dict:
         return {"options": [], "error": exc.as_dict()}
 
 
-def _social():
-    name = "hermes_monid_social"
-    module = sys.modules.get(name)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(name, PLUGIN_DIR / "social.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return module
-
-
 _SOCIAL_PARAMS = ("query", "handle", "url", "id", "limit", "language")
 
 
-@router.get("/social/status")
+@routes.get("/social/status")
 def social_status() -> dict:
     """What the Social page can read, and how much of the free limit this machine has counted."""
     core = _core()
-    out = _social().status(core)
+    out = social.status(core)
     out["cli"] = {"installed": core.cli_path() is not None}
     return out
 
 
-@router.post("/social/run")
+@routes.post("/social/run")
 def social_run(body: dict = Body(...)) -> dict:
     """Start one read of Reddit, TikTok, YouTube or Instagram through a free Monid tool. This is
     the one route that starts runs, and only $0 ones: ``core.run_free`` reads the published price
     first and refuses anything else. It answers at once with a name to ask about again: a read
     can take longer than the Desktop app waits for a route."""
-    core, social = _core(), _social()
+    core = _core()
     params = {key: body.get(key) for key in _SOCIAL_PARAMS if body.get(key) is not None}
     try:
         found = social.begin(core, str(body.get("platform") or ""), str(body.get("action") or ""), params)
@@ -302,10 +309,10 @@ def social_run(body: dict = Body(...)) -> dict:
     return {"result": found, "error": error, "usage": social.status(core)["usage"]}
 
 
-@router.get("/social/runs/{run_id}")
+@routes.get("/social/runs/{run_id}")
 def social_result(run_id: str, platform: str = "", action: str = "") -> dict:
     """Where a free read stands, or what it found. Reading a run is free."""
-    core, social = _core(), _social()
+    core = _core()
     try:
         found, error = social.result(core, platform, action, run_id), None
     except core.MonidError as exc:
@@ -313,19 +320,19 @@ def social_result(run_id: str, platform: str = "", action: str = "") -> dict:
     return {"result": found, "error": error, "usage": social.status(core)["usage"]}
 
 
-@router.post("/social/picture")
+@routes.post("/social/picture")
 def social_picture(body: dict = Body(...)) -> dict:
     """A TikTok thumbnail the page could not draw (HEIC), converted to one it can. Not a run."""
-    core, social = _core(), _social()
+    core = _core()
     try:
         return {"dataUrl": social.picture(core, str(body.get("url") or "")), "error": None}
     except core.MonidError as exc:
         return {"dataUrl": None, "error": exc.as_dict()}
 
 
-@router.post("/social/resume")
+@routes.post("/social/resume")
 def social_resume() -> dict:
     """Switch free runs back on after one was charged. Only the person's click calls this."""
     core = _core()
     core.free_resume()
-    return {"ok": True, "usage": _social().status(core)["usage"]}
+    return {"ok": True, "usage": social.status(core)["usage"]}

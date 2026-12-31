@@ -14,11 +14,23 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Callable
 from datetime import datetime, timezone
 
+from hermes_sdk import Plugin
+
 from . import core, social
+from .sdk_tools import declare
 
 TOOLSET = "monid"
+
+_push: Callable[[str, dict], bool] | None = None
+
+
+def use_events(push: Callable[[str, dict], bool]) -> None:
+    """Set how to reach the open Desktop windows when Hermes starts the plugin (``__init__.py``)."""
+    global _push
+    _push = push
 
 QUOTE_SCHEMA = {
     "name": "monid_quote",
@@ -89,9 +101,7 @@ def monid_quote(args: dict, **_kw) -> str:
         }, ensure_ascii=False)
 
     try:
-        from hermes_cli.plugin_events import broadcast_plugin_event
-
-        broadcast_plugin_event("hermes-monid", "quote.created", {"id": quote["id"]})
+        _push("quote.created", {"id": quote["id"]})
     except Exception:
         pass  # no Desktop window is attached to this process
 
@@ -211,9 +221,7 @@ def monid_plan(args: dict, **_kw) -> str:
         }, ensure_ascii=False)
 
     try:
-        from hermes_cli.plugin_events import broadcast_plugin_event
-
-        broadcast_plugin_event("hermes-monid", "quote.created", {"id": plan["id"]})
+        _push("quote.created", {"id": plan["id"]})
     except Exception:
         pass
 
@@ -406,10 +414,7 @@ def monid_social(args: dict, **_kw) -> str:
     }, ensure_ascii=False)
 
 
-def register_tools(ctx) -> None:
-    ctx.register_tool(name=SOCIAL_SCHEMA["name"], toolset=TOOLSET, schema=SOCIAL_SCHEMA, handler=monid_social,
-                      description=SOCIAL_SCHEMA["description"], emoji="📡")
-    ctx.register_tool(name=PLAN_SCHEMA["name"], toolset=TOOLSET, schema=PLAN_SCHEMA, handler=monid_plan,
-                      description=PLAN_SCHEMA["description"], emoji="🧾")
-    ctx.register_tool(name=QUOTE_SCHEMA["name"], toolset=TOOLSET, schema=QUOTE_SCHEMA, handler=monid_quote,
-                      description=QUOTE_SCHEMA["description"], emoji="🧾")
+def declare_tools(plugin: Plugin) -> None:
+    declare(plugin, SOCIAL_SCHEMA, monid_social, toolset=TOOLSET, emoji="📡")
+    declare(plugin, PLAN_SCHEMA, monid_plan, toolset=TOOLSET, emoji="🧾")
+    declare(plugin, QUOTE_SCHEMA, monid_quote, toolset=TOOLSET, emoji="🧾")

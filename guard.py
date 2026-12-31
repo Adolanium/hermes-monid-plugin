@@ -2,7 +2,7 @@
 
 The skill tells the agent to confirm the price first, but a skill is advice a model can skip, and
 another Monid skill on the machine may not say it at all. This is the rule in code. It is a
-``pre_tool_call`` hook that looks at every tool call and acts only on one that would start a paid
+``tool.before_call`` hook that looks at every tool call and acts only on one that would start a paid
 Monid run (``monid run`` in a shell or script, or the ``monid_run`` MCP tool):
 
 - a quote for that endpoint was confirmed on its card in the last ten minutes: the run goes ahead,
@@ -30,8 +30,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
+
+from hermes_sdk import Plugin, tool
+from hermes_sdk.hooks import RequestApproval, ToolBlock
 
 from . import core
 
@@ -284,14 +288,21 @@ def _price(quote: dict) -> str:
     return "an open-ended amount"
 
 
-def _use(quote: dict, via: str) -> None:
+def _call(ids: dict) -> str | None:
+    """Which tool call this is, or None for one without an id, as a script's calls are."""
+    call = ids.get("tool_call_id")
+    return f"{ids.get('turn_id') or ''}/{call}" if call else None
+
+
+def _use(quote: dict, via: str, call: str | None) -> None:
     stored = core.load_quote(quote["id"]) or quote
     stored["usedAt"] = time.time()
     stored["usedVia"] = via
+    stored["usedBy"] = call
     core._write(core._quote_file(quote["id"]), stored)
 
 
-def _covered(quote: dict) -> bool:
+def _covered(quote: dict, call: str | None) -> bool:
     """Let a quoted run through on the chat's allowance: only when the most it can cost is known
     and fits in what is left. The worst case is set aside now and swapped for the real charge
     once the run has finished (core.settle_quotes)."""
@@ -302,7 +313,7 @@ def _covered(quote: dict) -> bool:
         return False
     core.charge_allowance(session, most, runs=1)
     stored = core.load_quote(quote["id"]) or quote
-    stored.update({"usedAt": time.time(), "usedVia": "allowance", "state": "confirmed",
+    stored.update({"usedAt": time.time(), "usedVia": "allowance", "usedBy": call, "state": "confirmed",
                    "decidedAt": time.time(), "reserved": most})
     core._write(core._quote_file(quote["id"]), stored)
     return True
@@ -319,7 +330,7 @@ _QUOTE_FIRST = (
 )
 
 
-def decide(tool_name: str, args, session_id: str = "") -> dict | None:
+def decide(tool_name: str, args, session_id: str = "", call: str | None = None) -> dict | None:
     run = find_run(tool_name, args)
     if run is None:
         return None
@@ -357,13 +368,13 @@ def decide(tool_name: str, args, session_id: str = "") -> dict | None:
                           "Call monid_quote for the input you are about to send, and ask again.")
         window = PLAN_WINDOW if quote.get("planId") else CONFIRM_WINDOW
         if quote.get("state") == "confirmed" and now - float(quote.get("decidedAt") or 0) <= window:
-            _use(quote, "card")
+            _use(quote, "card", call)
             return None
     for quote in fresh:
         if quote.get("state") == "open" and now - float(quote.get("createdAt") or 0) <= core.QUOTE_TTL_SECONDS:
-            if _covered(quote):
+            if _covered(quote, call):
                 return None
-            _use(quote, "approval")
+            _use(quote, "approval", call)
             return {"action": "approve",
                     "message": f"Monid run: {quote.get('providerName') or run['provider']} {run['endpoint']}, "
                                f"{_price(quote)} ({(quote.get('estimate') or {}).get('basis') or 'price from Monid'}).",
@@ -381,6 +392,9 @@ def decide(tool_name: str, args, session_id: str = "") -> dict | None:
     return _block(_QUOTE_FIRST)
 
 
+_deciding = threading.Lock()   # two calls at the same moment must not both find the same quote unused
+
+
 def pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs):
     try:
         run = find_run(tool_name, args)
@@ -389,7 +403,8 @@ def pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs):
     if run is None:
         return None
     try:
-        return decide(tool_name, args, str(kwargs.get("session_id") or ""))
+        with _deciding:
+            return decide(tool_name, args, str(kwargs.get("session_id") or ""), _call(kwargs))
     except Exception as exc:
         # A paid run we could not check does not go through.
         return _block(f"Blocked by the Monid spend guard: the quote for this run could not be checked ({exc}). "
@@ -397,7 +412,9 @@ def pre_tool_call(tool_name: str = "", args=None, task_id: str = "", **kwargs):
 
 
 def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
-    """A run that never started hands its confirmation back, so a typo does not cost a second click."""
+    """A run that never started hands its confirmation back, so a typo does not cost a second click.
+    Only the call that used a confirmation can hand it back: a repeated call that was refused must not
+    free the one the first run was paid with."""
     try:
         run = find_run(tool_name, args)
         if run is None or not run["provider"] or not run["endpoint"]:
@@ -415,11 +432,14 @@ def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
             failed = False
         if not failed:
             return None
+        call = _call(kwargs)
+        if call is None and kwargs.get("status") == "blocked":
+            return None
         now = time.time()
         for quote in _quotes():
             if (quote.get("provider") == run["provider"] and quote.get("endpoint") == run["endpoint"]
                     and quote.get("usedAt") and now - float(quote["usedAt"]) <= RELEASE_WINDOW
-                    and not quote.get("runId")):
+                    and quote.get("usedBy") == call and not quote.get("runId")):
                 stored = core.load_quote(quote["id"]) or quote
                 if stored.get("usedVia") == "allowance" and stored.get("sessionId"):
                     # Nothing ran, so the amount set aside goes back and the quote is open again.
@@ -429,6 +449,7 @@ def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
                     stored.pop("reserved", None)
                 stored.pop("usedAt", None)
                 stored.pop("usedVia", None)
+                stored.pop("usedBy", None)
                 core._write(core._quote_file(quote["id"]), stored)
                 break
     except Exception:
@@ -436,6 +457,20 @@ def post_tool_call(tool_name: str = "", args=None, result=None, **kwargs):
     return None
 
 
-def register_guard(ctx) -> None:
-    ctx.register_hook("pre_tool_call", pre_tool_call)
-    ctx.register_hook("post_tool_call", post_tool_call)
+def declare_guard(plugin: Plugin) -> None:
+    """Hand both hooks to the functions above. An id Hermes does not have arrives as ``None``."""
+
+    @plugin.on(tool.before_call)
+    def before(_ctx, event):
+        answer = pre_tool_call(event.tool_name, event.args, session_id=event.session_id,
+                               turn_id=event.turn_id, tool_call_id=event.tool_call_id)
+        if answer is None:
+            return None
+        if answer["action"] == "approve":
+            return RequestApproval(answer["message"], rule_key=answer["rule_key"])
+        return ToolBlock(answer["message"])
+
+    @plugin.on(tool.finished)
+    def after(_ctx, event):
+        post_tool_call(event.tool_name, event.args, event.result, status=event.status,
+                       turn_id=event.turn_id, tool_call_id=event.tool_call_id)

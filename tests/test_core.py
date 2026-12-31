@@ -143,8 +143,7 @@ class Quotes(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
         self.addCleanup(self.home.cleanup)
-        self.previous = os.environ.get("HERMES_HOME")
-        os.environ["HERMES_HOME"] = self.home.name
+        core.use_data_dir(lambda: Path(self.home.name) / "plugin-data" / "hermes-monid")
         self.addCleanup(self.restore)
         self.runs = []
         self.saved = (core.inspect, core.balance, core.runs)
@@ -156,10 +155,6 @@ class Quotes(unittest.TestCase):
 
     def restore(self):
         core.inspect, core.balance, core.runs = self.saved
-        if self.previous is None:
-            os.environ.pop("HERMES_HOME", None)
-        else:
-            os.environ["HERMES_HOME"] = self.previous
 
     def run_at(self, run_id, offset, endpoint="/maps", status="RUNNING"):
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + offset)) + ".000Z"
@@ -264,12 +259,7 @@ class Environment(unittest.TestCase):
         self.addCleanup(first.cleanup)
         self.addCleanup(second.cleanup)
         current = {"home": first.name}
-        fake = type(sys)("hermes_constants")
-        fake.get_hermes_home = lambda: Path(current["home"])
-        previous = sys.modules.get("hermes_constants")
-        sys.modules["hermes_constants"] = fake
-        self.addCleanup(lambda: sys.modules.pop("hermes_constants", None) if previous is None
-                        else sys.modules.__setitem__("hermes_constants", previous))
+        core.use_data_dir(lambda: Path(current["home"]) / "plugin-data" / "hermes-monid")
         self.assertTrue(str(core._home()).startswith(first.name))
         current["home"] = second.name
         self.assertTrue(str(core._home()).startswith(second.name))

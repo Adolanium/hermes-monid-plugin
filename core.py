@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 CLI_TIMEOUT = 25
@@ -634,19 +635,24 @@ def estimate(price: dict | None, run_input: dict, max_results: int | None = None
 # Quotes
 # ---------------------------------------------------------------------------
 
-def _hermes_home() -> Path:
-    """The home of the profile this call runs for, asked fresh each time: one Hermes process can
-    serve several profiles, so the home it was launched with is not always the right one."""
-    try:
-        from hermes_constants import get_hermes_home
-    except ImportError:  # outside Hermes, as in the tests
-        return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
-    return Path(get_hermes_home())
+_data_dir: Callable[[], Path] | None = None
+
+
+def use_data_dir(data_dir: Callable[[], Path]) -> None:
+    """Say where this plugin keeps its files. The folder is asked for on every call, because one
+    Hermes process can serve several profiles. Hermes loads a copy of this package for each profile
+    (``__init__.py``); the Desktop backend is one copy for all of them and answers with the folder
+    of the profile a request is for (``dashboard/plugin_api.py``)."""
+    global _data_dir
+    _data_dir = data_dir
 
 
 def _home() -> Path:
-    path = _hermes_home() / "plugin-data" / "hermes-monid" / "quotes"
-    path.mkdir(parents=True, exist_ok=True)
+    if _data_dir is None:
+        raise RuntimeError("use_data_dir() has not been called")
+    path = _data_dir() / "quotes"
+    for folder in (path.parent.parent, path.parent, path):
+        folder.mkdir(exist_ok=True)  # not parents=True: that could bring back a deleted profile
     return path
 
 
